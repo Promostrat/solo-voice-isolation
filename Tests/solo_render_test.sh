@@ -37,6 +37,13 @@ for f in VoiceIsolatorApp.swift MeterViews.swift OtherVoicesViews.swift Dictatio
 done
 check "grep -qF 'SoloText.settingsTitle' '$A'" "Settings window is titled from SoloText"
 check "grep -qF orderFrontStandardAboutPanel $V/*.swift && grep -qF 'c.showAbout()' '$A'" "Settings has an About Solo entry"
+# "Only my voice" is one row (Caleb, 15 Dec 2026): no switch of its own; its pill and Train button
+# come from the tested decision; the hints shown in two places come from one text.
+check "! grep -qF 'Toggle(\"Only my voice\"' '$A'" "Only my voice must not have a switch"
+check "grep -qF 'SoloText.onlyMyVoicePill(' '$A'" "the Only my voice row uses SoloText.onlyMyVoicePill"
+check "grep -qF 'SoloText.chosenMic(' '$A'" "the mic pill uses SoloText.chosenMic"
+check "grep -qF 'SoloText.micHint' '$A' && grep -qF 'SoloText.replayPrivacy' '$A'" "mic hint and replay privacy line shown from SoloText"
+check "! grep -qF 'onlyMyVoiceInfoSample' '$R'" "the info popover render uses the real text, not a copy"
 
 # 3. The renders themselves.
 if [[ $fail -eq 0 ]]; then
@@ -44,14 +51,15 @@ if [[ $fail -eq 0 ]]; then
   BIN="$(cd "$ROOT/App" && swift build -c release --arch arm64 --show-bin-path)/VoiceIsolator"
   mkdir -p "$OUT"
   "$BIN" --render-ui "$OUT" --icon "$ROOT/docs/design/solo-icon-1C-draft.png" --version "$(tr -d '[:space:]' < "$ROOT/VERSION")"
-  for n in panel-listening panel-problem panel-busy panel-off panel-idle settings settings-problem enrollment info-popover; do
+  for n in panel-listening panel-problem panel-busy panel-off panel-idle panel-only-my-voice-off panel-untrained-off \
+           panel-long-name panel-unplugged settings settings-problem enrollment info-popover; do
     for m in light dark; do
       f="$OUT/$n-$m.png"
       check "[[ -s '$f' ]]" "missing render $f"
       if [[ -s "$f" ]]; then
         w=$(sips -g pixelWidth "$f" | awk '/pixelWidth/{print $2}')
-        # The panel is 336 pt wide: 672 px at 2x.
-        [[ $n == panel-* ]] && check "[[ '$w' -eq 672 ]]" "$f is $w px wide, expected 672 (336 pt at 2x)"
+        # The panel is 340 pt wide: 680 px at 2x.
+        [[ $n == panel-* ]] && check "[[ '$w' -eq 680 ]]" "$f is $w px wide, expected 680 (340 pt at 2x)"
       fi
     done
   done

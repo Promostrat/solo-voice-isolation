@@ -25,9 +25,9 @@ enum SoloStyle {
             ? NSColor(white: 1, alpha: 0.06) : NSColor(white: 0, alpha: 0.08)
     }
 
-    /// Panel width (points): 320 before the rebrand, 16 more so a row fits its icon, title and a
-    /// mic name like "MacBook Pro Microphone" without cutting it.
-    static let panelWidth: CGFloat = 336
+    /// Panel width (points): 320 before the rebrand, 20 more so a row fits its icon, title and a
+    /// mic name like "MacBook Pro Microphone" without cutting it (with a few points to spare).
+    static let panelWidth: CGFloat = 340
     /// Row icons: one column, sized like System Settings' row symbols (Caleb's note: the
     /// mock-up's were far too small).
     static let iconColumn: CGFloat = 22
@@ -111,14 +111,23 @@ struct InfoPopoverText: View {
 }
 
 /// A row's value as a compact pop-up (the mock-up's pills): the current choice and a chevron,
-/// opening a menu with a check by the chosen item. Long names are cut in the middle.
-struct SoloMenuPicker<Value: Hashable, Items: View>: View {
+/// opening a menu with a check by the chosen item. Long names are cut in the middle. Items after
+/// the choices (`extra`, e.g. "Retrain my voice…") follow a separator.
+struct SoloMenuPicker<Value: Hashable, Items: View, Extra: View>: View {
     /// What is being chosen (VoiceOver and the menu's picker).
     let title: String
     @Binding var selection: Value
     /// The current choice as shown (callers cap very long names, see `SoloText.shortName`).
     let current: String
+    /// The current choice in full, for VoiceOver (defaults to `current`).
+    var fullCurrent: String?
+    /// A note after the choice that is never cut, in orange (" (not connected)"); the choice
+    /// gives way first.
+    var note: String?
+    /// The choices can't be changed now (the menu still opens for `extra`); the pill reads dimmed.
+    var choicesDisabled = false
     @ViewBuilder var items: Items
+    @ViewBuilder var extra: Extra
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
@@ -126,16 +135,26 @@ struct SoloMenuPicker<Value: Hashable, Items: View>: View {
             Picker(title, selection: $selection) { items }
                 .pickerStyle(.inline)
                 .labelsHidden()
+                .disabled(choicesDisabled)
+            if Extra.self != EmptyView.self {
+                Divider()
+                extra
+            }
         } label: {
-            HStack(spacing: 4) {
-                Text(current).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: 3) {
+                HStack(spacing: 0) {
+                    Text(current).lineLimit(1).truncationMode(.middle)
+                    if let note {
+                        Text(note).lineLimit(1).fixedSize().foregroundStyle(.orange)
+                    }
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
             .font(.system(size: 12))
-            .foregroundStyle(enabled ? Color.primary : Color.secondary)
-            .padding(.horizontal, 8)
+            .foregroundStyle(enabled && !choicesDisabled ? Color.primary : Color.secondary)
+            .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.secondary.opacity(0.13)))
             .contentShape(Rectangle())
@@ -146,7 +165,33 @@ struct SoloMenuPicker<Value: Hashable, Items: View>: View {
         // Hugs its text; gives way (cut in the middle) before the row's title does.
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityLabel(title)
-        .accessibilityValue(current)
+        .accessibilityValue(fullCurrent ?? current)
+    }
+}
+
+extension SoloMenuPicker where Extra == EmptyView {
+    init(title: String, selection: Binding<Value>, current: String, fullCurrent: String? = nil,
+         note: String? = nil, @ViewBuilder items: () -> Items) {
+        self.init(title: title, selection: selection, current: current, fullCurrent: fullCurrent,
+                  note: note, items: items, extra: { EmptyView() })
+    }
+}
+
+/// A row's action as a pill the size of the menu pills, tinted Solo green (e.g. "Train my
+/// voice…"). Drawn here, not with AppKit's prominent button, which turns plain grey whenever the
+/// app isn't active (as a menu bar app often isn't).
+struct SoloPillButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(enabled ? Color.primary : Color.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(SoloStyle.green.opacity(configuration.isPressed ? 0.42 : 0.26)))
+            .contentShape(Rectangle())
     }
 }
 
@@ -173,10 +218,14 @@ struct SoloSwitchStyle: ToggleStyle {
             }
             Button { configuration.isOn.toggle() } label: {
                 ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                    // Disabled dims the track only: a dimmed white knob all but vanished on the
+                    // light card (review finding, 15 Dec 2026); the knob stays solid, outlined.
                     Capsule()
                         .fill(configuration.isOn ? SoloStyle.green : Color.secondary.opacity(0.28))
+                        .opacity(enabled ? 1 : 0.5)
                     Circle()
                         .fill(Color.white)
+                        .overlay(Circle().strokeBorder(Color.black.opacity(enabled ? 0 : 0.15), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
                         .frame(width: knob, height: knob)
                         .padding(2)
@@ -185,11 +234,41 @@ struct SoloSwitchStyle: ToggleStyle {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isOn)
                 .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
-            .opacity(enabled ? 1 : 0.45)
+            // Not .plain: that fades the whole switch, knob included, when disabled.
+            .buttonStyle(SoloBareButtonStyle())
         }
         .accessibilityRepresentation {
             Toggle(isOn: configuration.$isOn) { configuration.label }
+        }
+    }
+}
+
+/// A button that draws only its label: no fade when disabled (the label draws that itself).
+struct SoloBareButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
+/// A thin progress bar that turns Solo green when full (grey until then). Drawn here because
+/// AppKit's bar ignores the tint whenever the app isn't active; VoiceOver still reads a
+/// progress indicator.
+struct SoloProgressBar: View {
+    let value: Double
+    let total: Double
+
+    private var fraction: CGFloat { total > 0 ? CGFloat(max(0, min(1, value / total))) : 0 }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.2))
+                Capsule()
+                    .fill(fraction >= 1 ? SoloStyle.green : Color.secondary.opacity(0.55))
+                    .frame(width: geo.size.width * fraction)
+            }
+        }
+        .frame(height: 6)
+        .accessibilityRepresentation {
+            ProgressView(value: min(value, total), total: max(total, 1))
         }
     }
 }

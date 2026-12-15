@@ -101,6 +101,12 @@ enum SettingsWindow {
 
 // MARK: - Menu bar panel
 
+/// The "Only my voice" pill's choices: switched off, or on with one of the ways it works.
+enum OnlyMyVoiceChoice: Hashable {
+    case off
+    case mode(IsolationMode)
+}
+
 /// The menu bar panel (Solo look, Caleb 15 Dec 2026): header with the app icon, name and the
 /// on/off switch; the status line; a card of settings rows with icons; a card of meters; a cog
 /// for Settings and Quit. Explanations sit behind "i" buttons; warnings and problems stay
@@ -123,7 +129,7 @@ struct MenuView<M: SoloModel>: View {
             SoloCard {
                 microphoneRow
                 SoloRowDivider()
-                onlyMyVoiceRows
+                onlyMyVoiceRow
                 SoloRowDivider()
                 noiseRow
             }
@@ -181,94 +187,98 @@ struct MenuView<M: SoloModel>: View {
     // MARK: Rows
 
     private var microphoneRow: some View {
-        HStack(spacing: 8) {
+        let connected = c.inputs.first { $0.uid == c.selectedInputUID }?.name
+        let mic = SoloText.chosenMic(selectedUID: c.selectedInputUID, connectedName: connected,
+                                     knownName: c.voiceSamples[c.selectedInputUID]?.micName,
+                                     activeName: c.activeInputName)
+        let picker = SoloMenuPicker(title: "Microphone", selection: $c.selectedInputUID, current: mic.short,
+                                    fullCurrent: mic.full, note: mic.notConnected ? SoloText.notConnectedSuffix : nil) {
+            Text("System default").tag("")
+            ForEach(c.inputs) { d in
+                Text(d.name).tag(d.uid)
+            }
+            // The chosen mic while it's unplugged, so the menu still ticks it.
+            if !c.selectedInputUID.isEmpty && connected == nil {
+                Text((c.voiceSamples[c.selectedInputUID]?.micName ?? "Chosen mic") + SoloText.notConnectedSuffix)
+                    .tag(c.selectedInputUID)
+            }
+        }
+        .help(mic.full)
+        let label = HStack(spacing: 0) {
             SoloRowIcon(systemName: "mic")
             Text("Microphone").lineLimit(1).layoutPriority(1)
-            Spacer(minLength: 6)
-            SoloMenuPicker(title: "Microphone", selection: $c.selectedInputUID,
-                           current: SoloText.shortName(selectedMicName)) {
-                Text("System default").tag("")
-                ForEach(c.inputs) { d in
-                    Text(d.name).tag(d.uid)
+                .padding(.leading, 8)
+        }
+        return Group {
+            if mic.notConnected {
+                // Rare, and the name plus "(not connected)" don't fit beside the title: the
+                // pill takes its own line so both read in full.
+                VStack(alignment: .trailing, spacing: 4) {
+                    label.frame(maxWidth: .infinity, alignment: .leading)
+                    picker.padding(.leading, SoloStyle.rowTextInset)
+                }
+            } else {
+                HStack(spacing: 0) {
+                    label
+                    Spacer(minLength: 8)
+                    picker
                 }
             }
         }
         .padding(.vertical, 6)
     }
 
-    /// The chosen mic's name as the menu shows it ("System default" when none is chosen).
-    private var selectedMicName: String {
-        c.selectedInputUID.isEmpty ? "System default"
-            : (c.inputs.first { $0.uid == c.selectedInputUID }?.name ?? c.activeInputName)
-    }
-
-    private var onlyMyVoiceRows: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                SoloRowIcon(systemName: "scope")
-                Text("Only my voice").lineLimit(1).layoutPriority(1)
-                InfoButton(text: onlyMyVoiceInfo, topic: "Only my voice")
-                Spacer(minLength: 6)
-                Toggle("Only my voice", isOn: $c.onlyMyVoice)
-                    .toggleStyle(SoloSwitchStyle(showsLabel: false))
+    /// "Only my voice" is one row (Caleb, 15 Dec 2026): icon, title, "i", and on the right a
+    /// pill whose menu holds the ways it works, Off, and Retrain my voice…; on a mic not trained
+    /// yet, just a Train my voice button. The untrained-mic warning stays in the status line.
+    private var onlyMyVoiceRow: some View {
+        HStack(spacing: 0) {
+            SoloRowIcon(systemName: "scope")
+            Text("Only my voice").lineLimit(1).layoutPriority(1)
+                .padding(.leading, 8)
+            InfoButton(text: c.onlyMyVoiceInfo, topic: "Only my voice")
+                .padding(.leading, 6)
+            Spacer(minLength: 8)
+            if let pill = SoloText.onlyMyVoicePill(micTrained: c.hasVoiceSample, on: c.onlyMyVoice,
+                                                   modeTitle: c.isolationMode.title) {
+                SoloMenuPicker(title: "Only my voice", selection: onlyMyVoiceChoice, current: pill,
+                               choicesDisabled: !c.isEnabled) {
+                    Section {
+                        ForEach(IsolationMode.allCases) { mode in
+                            Text(mode.title).tag(OnlyMyVoiceChoice.mode(mode))
+                        }
+                    }
+                    Section {
+                        Text(SoloText.onlyMyVoiceOff).tag(OnlyMyVoiceChoice.off)
+                    }
+                } extra: {
+                    Button(SoloText.retrainMyVoice) { c.showTraining(otherVoice: false) }
+                }
+                .help("How \"Only my voice\" keeps other people out, or Off.")
+            } else {
+                Button(SoloText.trainMyVoice) { c.showTraining(otherVoice: false) }
+                    .buttonStyle(SoloPillButtonStyle())
                     .fixedSize()
-                    .labelsHidden()
-                    .disabled(!c.isEnabled || !c.hasAnyVoiceSample)
-            }
-            // How it keeps others out, and the training link: one line when they fit.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    modePicker
-                    Spacer(minLength: 6)
-                    trainLink
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    modePicker
-                    trainLink
-                }
-            }
-            .padding(.leading, SoloStyle.rowTextInset)
-            // Problems stay in sight: no training for this mic, or none at all.
-            if c.hasAnyVoiceSample && !c.hasVoiceSample {
-                Text("Not trained on \(c.activeInputName) yet. Each mic needs its own training.")
-                    .font(.caption).foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, SoloStyle.rowTextInset)
-            } else if !c.hasAnyVoiceSample {
-                Text("Train your voice first so \(SoloText.appName) knows who to keep.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, SoloStyle.rowTextInset)
+                    .help("Train your voice on \(c.activeInputName)")
+                    .accessibilityHint("Only my voice needs your voice trained on this mic first.")
             }
         }
         .padding(.vertical, 6)
     }
 
-    private var modePicker: some View {
-        SoloMenuPicker(title: "How Only my voice works", selection: $c.isolationMode, current: c.isolationMode.title) {
-            ForEach(IsolationMode.allCases) { mode in
-                Text(mode.title).tag(mode)
-            }
-        }
-        .disabled(!c.isEnabled || !c.onlyMyVoice)
-        .help("How \"Only my voice\" keeps other people out.")
-    }
-
-    private var trainLink: some View {
-        Button(c.hasVoiceSample ? "Retrain my voice..." : "Train my voice...") {
-            c.showTraining(otherVoice: false)
-        }
-        .buttonStyle(.link)
-        .font(.callout)
-        .fixedSize()
-        .help(c.hasVoiceSample ? "Retrain your voice on this mic" : "Train your voice on this mic")
-    }
-
-    private var onlyMyVoiceInfo: String {
-        let trained = c.hasVoiceSample
-            ? "Mutes other people talking near you. Trained on \(c.activeInputName)."
-            : "Mutes other people talking near you, once your voice is trained on this mic. Each mic needs its own training."
-        return trained + "\n\n" + c.isolationMode.title + ": " + c.isolationMode.caption
+    /// The pill's choice: Off is "Only my voice" switched off; a way switches it on with that way.
+    private var onlyMyVoiceChoice: Binding<OnlyMyVoiceChoice> {
+        Binding(
+            get: { [c] in c.onlyMyVoice ? .mode(c.isolationMode) : .off },
+            set: { [c] choice in
+                switch choice {
+                case .off:
+                    if c.onlyMyVoice { c.onlyMyVoice = false }
+                case .mode(let mode):
+                    if c.isolationMode != mode { c.isolationMode = mode }
+                    if !c.onlyMyVoice { c.onlyMyVoice = true }
+                }
+            })
     }
 
     private var noiseRow: some View {
@@ -287,14 +297,19 @@ struct MenuView<M: SoloModel>: View {
 
     private func readoutRow(_ readout: String) -> some View {
         let parts = SoloText.readoutParts(readout)
-        return HStack {
+        // The match may name a colleague (up to 40 characters): two lines on the left, so the
+        // name isn't cut; the gate's state keeps its one line on the right.
+        return HStack(alignment: .firstTextBaseline) {
             Text(parts.left)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
-            if let right = parts.right { Text(right) }
+            if let right = parts.right {
+                Text(right).lineLimit(1).fixedSize()
+            }
         }
         .font(.caption).monospacedDigit()
         .foregroundStyle(.secondary)
-        .lineLimit(1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(readout.replacingOccurrences(of: "·", with: ","))
     }
@@ -347,18 +362,13 @@ struct MenuView<M: SoloModel>: View {
         } else if c.isPreviewing {
             statusLine(dot: .secondary, "Mic on to show levels",
                        info: "The mic is on only to show levels, and closes with this panel. "
-                           + "Not dictation: this audio isn't kept for the replay report.\n\n" + Self.micHint)
+                           + "Not dictation: this audio isn't kept for the replay report.\n\n" + SoloText.micHint)
         } else if c.isIdle {
             statusLine(dot: Color.secondary.opacity(0.45), "Ready on \(c.activeInputName) · mic off",
-                       info: "The mic turns on when an app uses \u{201C}\(SoloText.micName)\u{201D}.\n\n" + Self.micHint)
+                       info: "The mic turns on when an app uses \u{201C}\(SoloText.micName)\u{201D}.\n\n" + SoloText.micHint)
         } else {
-            statusLine(dot: SoloStyle.green, "Listening · \(c.activeInputName)", info: Self.micHint)
+            statusLine(dot: SoloStyle.green, "Listening · \(c.activeInputName)", info: SoloText.micHint)
         }
-    }
-
-    /// Where the cleaned voice goes (was a caption under the meters before the rebrand).
-    static var micHint: String {
-        "In Raycast, Zoom, Meet, Teams or Discord, pick \u{201C}\(SoloText.micName)\u{201D} as your mic."
     }
 
     /// The calm states: a dot, one line, and an "i" for the rest.
@@ -413,7 +423,7 @@ struct SettingsView<M: SoloModel>: View {
                 }
                 .padding(.vertical, 2)
             }
-            Section("Audio") {
+            Section {
                 Picker(selection: $c.chunkMs) {
                     Text("Lowest (20 ms, more CPU)").tag(20)
                     Text("Balanced (40 ms)").tag(40)
@@ -438,6 +448,17 @@ struct SettingsView<M: SoloModel>: View {
                 Toggle(isOn: $c.launchAtLogin) {
                     SettingsLabel("Launch at login", "power")
                 }
+            } header: {
+                Text("Audio")
+            } footer: {
+                // Also behind the panel's status "i", which some states don't show.
+                Text(SoloText.micHint)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // In line with the section titles.
+                    .padding(.horizontal, 10)
             }
             DictationKeySection(isOn: $c.holdF18, state: c.dictationKeyState,
                                 openAccessibilitySettings: c.openAccessibilitySettings)
@@ -491,7 +512,9 @@ struct ReplaySection<M: SoloModel>: View {
                 Text("Dictation audio collected: \(ReplayReportSection.minutesSeconds(c.replayCollectedSeconds)) of 2:00"
                      + (c.replayMicName.isEmpty ? "" : " (\(c.replayMicName))"))
                     .monospacedDigit()
-                ProgressView(value: Double(c.replayCollectedSeconds), total: Double(RawCaptureStore.seconds))
+                // Turns Solo green when the 2 minutes are in (ready to replay); grey until then.
+                SoloProgressBar(value: Double(c.replayCollectedSeconds), total: Double(RawCaptureStore.seconds))
+                    .padding(.vertical, 3)
             }
             if c.replayRunning {
                 VStack(alignment: .leading, spacing: 4) {
@@ -501,11 +524,20 @@ struct ReplaySection<M: SoloModel>: View {
                         Spacer()
                         Button("Cancel") { c.cancelReplayReport() }
                     }
+                    Text(SoloText.replayPrivacy)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                Button("Create replay report...") { c.chooseFolderAndStartReplayReport() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!c.replayReady)
+                VStack(alignment: .leading, spacing: 6) {
+                    Button("Create replay report...") { c.chooseFolderAndStartReplayReport() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!c.replayReady)
+                    // Privacy stays in sight under the button, not only behind the "i".
+                    Text(SoloText.replayPrivacy)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let message = c.replayMessage {
                 Text(message).font(.caption)

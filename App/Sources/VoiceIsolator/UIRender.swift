@@ -52,7 +52,8 @@ enum UIRender {
             guard write(enrollment, dark: dark, background: .window, to: out.appendingPathComponent("enrollment-\(suffix).png")) else {
                 return fail("couldn't render enrollment", 70)
             }
-            let info = InfoPopoverText(text: Fixtures.onlyMyVoiceInfoSample)
+            // The panel's own "Only my voice" text, from the listening state (not a copy).
+            let info = InfoPopoverText(text: Fixtures.listening(version: version).onlyMyVoiceInfo)
             guard write(info, dark: dark, background: .popover, to: out.appendingPathComponent("info-popover-\(suffix).png")) else {
                 return fail("couldn't render the info popover", 70)
             }
@@ -303,9 +304,48 @@ enum Fixtures {
         return m
     }
 
+    /// "Only my voice" set to Off on a trained mic: the pill reads Off, no gate readout.
+    static func onlyMyVoiceOff(version: String) -> RenderModel {
+        let m = listening(version: version)
+        m.onlyMyVoice = false
+        m.voiceMatchReadout = nil
+        return m
+    }
+
+    /// A mic not trained yet with "Only my voice" off: no warning, the row shows Train my voice.
+    static func untrainedOff(version: String) -> RenderModel {
+        let m = problem(version: version)
+        m.onlyMyVoice = false
+        m.warningText = nil
+        m.voiceMatchReadout = nil
+        m.dictationKeyState = .active
+        return m
+    }
+
+    /// A colleague with a 40-character name (the longest a label can be) in the readout.
+    static func longName(version: String) -> RenderModel {
+        let m = busy(version: version)
+        let label = "Colleague from the third floor team room"
+        m.activeOtherVoices[0].label = label
+        m.voiceMatchReadout = "Voice match 0.41 · closer to \(label) · gate closed"
+        return m
+    }
+
+    /// The chosen mic is unplugged: Solo uses the wireless mic meanwhile, and the pill says
+    /// the chosen one isn't connected.
+    static func unplugged(version: String) -> RenderModel {
+        let m = listening(version: version)
+        m.selectedInputUID = "render-usb"
+        m.voiceSamples["render-usb"] = VoiceSampleInfo(micName: "USB studio microphone",
+                                                       trainedAt: Date(timeIntervalSince1970: 1_765_000_000))
+        return m
+    }
+
     static func panels(version: String) -> [(String, RenderModel)] {
         [("listening", listening(version: version)), ("problem", problem(version: version)),
-         ("busy", busy(version: version)), ("off", off(version: version)), ("idle", idle(version: version))]
+         ("busy", busy(version: version)), ("off", off(version: version)), ("idle", idle(version: version)),
+         ("only-my-voice-off", onlyMyVoiceOff(version: version)), ("untrained-off", untrainedOff(version: version)),
+         ("long-name", longName(version: version)), ("unplugged", unplugged(version: version))]
     }
 
     /// Settings as normal, and with its problem states (F18 needs Accessibility, a missing
@@ -313,12 +353,12 @@ enum Fixtures {
     static func settings(version: String) -> [(String, RenderModel)] {
         let p = problem(version: version)
         p.replayMissingModels = ["noise model for the report"]
+        // The full 2 minutes (the bar turns green) on the built-in mic.
+        p.replayCollectedSeconds = RawCaptureStore.seconds
+        p.replayMicName = "MacBook Pro Microphone"
         p.activeOtherVoices = [OtherVoiceInfo(id: "v1", micKey: "k", label: "Colleague 1", trainedAt: Date(timeIntervalSince1970: 1_765_000_000))]
         p.otherVoiceUses = ["v1": .noOwnerVoice]
         p.isolationMode = .levelGate
         return [("settings", listening(version: version)), ("settings-problem", p)]
     }
-
-    static let onlyMyVoiceInfoSample = "Mutes other people talking near you. Trained on Wireless microphone.\n\n"
-        + IsolationMode.speakerGate.title + ": " + IsolationMode.speakerGate.caption
 }
