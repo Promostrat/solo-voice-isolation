@@ -15,11 +15,17 @@ Last audited: v1.5.0 · 2026-12-15 · office testing session (Claude Opus 5.5, M
     dictation indicator (layer 101, ~120x36 pt) because Raycast reads the mic continuously. Enter is not held (his call).
   - **Gate settings (evidence in this session's experiments):** onset level 9 dB; veto margin −0.05; confirmation lapses
     after 2 vetoed windows; first match 0.30 with colleagues, no hold.
-- **The next step (agreed with Caleb):** with no session or agent in the folder on either Mac, rename the GitHub repo to
-  `solo-voice-isolation` and the folder to match (`docs/ideas.md` has the steps and what must NOT change: upstream
-  attribution, bundle ID, Application Support folder, driver UID), then a fresh session builds the **Solo rebrand**
-  from the decisions in `docs/ideas.md` (name, title "Solo - Voice Isolation Utility", mic "Solo Microphone (Isolated)",
-  icon 1C, simplified menu bar icon, native panel style with his three notes).
+- **Repo and folder renamed 15 Dec** to `Promostrat/solo-voice-isolation` and
+  `/Volumes/Promostrat/Files/solo-voice-isolation` (Caleb's go, 15 Dec). The Mac mini's Claude project memory for the
+  old path, if any, isn't moved; its sessions start fresh in the new path.
+- **The next step: the Solo rebrand (fresh session).** Brief = the Solo entry in `docs/ideas.md` plus the mock-ups in
+  `docs/design/`. Permissions in force (Caleb, 15 Dec, lapse when Solo ships): build the rebrand as decided there;
+  check "Solo" for clashes with existing Mac apps first and tell him; show the simplified menu bar icon and the
+  panel/Settings renders before installing; the driver reinstall for the mic rename needs his password (ask him),
+  then he re-picks the mic in Raycast. **Change only the names he sees** (app name, mic display name, icon, title
+  "Solo - Voice Isolation Utility"): keep the bundle ID `agency.prompt-digital.VoiceIsolator`, the Application
+  Support folder, the driver UID and the upstream attribution, or mic/Accessibility permissions and his voice
+  training are lost. Builders: never show windows or menu bar items on screen (off-screen renders only).
 - **Waiting on Caleb:** optional re-record of the desk colleague (talking the whole time) if he wants them used.
 
 ## The brief (current)
@@ -129,15 +135,8 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 - 2026-12-15 (office, v1.3.1 → 1.3.2): gain and retraining; colleague cohort test (not worth building); mic wakes with
   the panel (1.3.1); load resilience with two adversarial reviews (1 Critical fixed); silent-dictation bug found by a
   reader log and fixed in two steps; 1.3.2 installed and checked live (wake in 0.15 s, 0 dropouts).
-- 2026-12-10 (late, v1.3.0): two builders + adversarial review (no Critical; fix round done); installed and tested live.
-- 2026-12-10 (evening): first real replay report (747 s on a very busy Mac); voice match unreliable on office audio;
-  Caleb asked for the virtual mic to disappear when the app isn't running. Paused until next week.
-- 2026-12-10 (v1.2.0): replay report (two builders), Neural Engine research (no), voice gates (builder), Speaker
-  gate default, phantom listener found and worked around, Raycast is not the culprit (it reads the Hollyland).
-- 2026-12-10 (v1.1.2): per-mic training, red icon, diagnostics export; tested migration, filter on, red state on an
-  untrained mic. Left: Caleb's real use, then the log review.
-- 2026-12-10 (v1.1.1): forked, reviewed, built, installed driver and app on the MacBook Pro; reliability fixes; offline
-  and end-to-end tests with synthetic voices. Left: Caleb's enrolment and Raycast test, replay bench, Mac mini.
+- 2026-12-10 (v1.1.1 → 1.3.0): forked, security review, installed; reliability fixes; per-mic training, diagnostics;
+  replay report and voice gates; first real replay report (voice match unreliable at low gain); mic hidden while closed.
 
 ## Open questions
 - For Caleb: re-record the desk colleague? Repo rename to `solo-voice-isolation` (agreed; do it when nothing runs).
