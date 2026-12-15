@@ -44,6 +44,55 @@ enum SoloTextTest {
         check(long.count == SoloText.shortNameLimit && long.hasPrefix("External") && long.hasSuffix("Input 3") && long.contains("…"),
               "long name cut in the middle: \(long)")
 
+        // "Only my voice" is one row (Caleb, 15 Dec 2026): a pill showing the way it works, or
+        // "Off"; on a mic not trained yet, no pill (nil), just the Train my voice button.
+        check(SoloText.onlyMyVoicePill(micTrained: true, on: true, modeTitle: "Speaker gate") == "Speaker gate",
+              "trained and on: the pill shows the way it works")
+        check(SoloText.onlyMyVoicePill(micTrained: true, on: false, modeTitle: "Speaker gate") == "Off",
+              "trained and off: the pill shows Off")
+        check(SoloText.onlyMyVoicePill(micTrained: false, on: true, modeTitle: "Speaker gate") == nil,
+              "untrained mic, on: no pill, the Train button")
+        check(SoloText.onlyMyVoicePill(micTrained: false, on: false, modeTitle: "Speaker gate") == nil,
+              "untrained mic, off: no pill, the Train button")
+        check(SoloText.onlyMyVoiceOff == "Off" && SoloText.trainMyVoice.hasPrefix("Train my voice")
+              && SoloText.retrainMyVoice.hasPrefix("Retrain my voice"), "row choice names")
+
+        // The "i" text: trained mic and the chosen way; off says what that means; untrained asks for training.
+        let onInfo = SoloText.onlyMyVoiceInfo(trainedOn: "Wireless microphone", on: true,
+                                              modeTitle: "Speaker gate", modeCaption: "Lets sound through.")
+        check(onInfo.contains("Trained on Wireless microphone.") && onInfo.hasSuffix("Speaker gate: Lets sound through."),
+              "info, on: \(onInfo)")
+        let offInfo = SoloText.onlyMyVoiceInfo(trainedOn: "Wireless microphone", on: false,
+                                               modeTitle: "Speaker gate", modeCaption: "Lets sound through.")
+        check(offInfo.contains("Off") && !offInfo.contains("Lets sound through."), "info, off: \(offInfo)")
+        let untrainedInfo = SoloText.onlyMyVoiceInfo(trainedOn: nil, on: true,
+                                                     modeTitle: "Speaker gate", modeCaption: "Lets sound through.")
+        check(untrainedInfo.contains("once your voice is trained on this mic"), "info, untrained: \(untrainedInfo)")
+
+        // The panel's mic pill names the CHOSEN mic; an unplugged one says so instead of
+        // showing the mic standing in for it (review finding, 15 Dec 2026).
+        let none = SoloText.chosenMic(selectedUID: "", connectedName: nil, knownName: nil, activeName: "Wireless microphone")
+        check(none.full == "System default" && none.short == "System default", "no mic chosen: \(none)")
+        let plugged = SoloText.chosenMic(selectedUID: "u1", connectedName: "MacBook Pro Microphone", knownName: nil,
+                                         activeName: "MacBook Pro Microphone")
+        check(plugged.full == "MacBook Pro Microphone" && plugged.short == "MacBook Pro Microphone", "chosen and connected: \(plugged)")
+        let gone = SoloText.chosenMic(selectedUID: "u2", connectedName: nil, knownName: "USB studio microphone",
+                                      activeName: "Wireless microphone")
+        check(gone.full == "USB studio microphone (not connected)" && gone.short == "USB studio microphone"
+              && gone.notConnected, "chosen and unplugged names the chosen mic, not the one in use: \(gone)")
+        check(!plugged.notConnected && !none.notConnected, "connected mics aren't flagged")
+        let longGone = SoloText.chosenMic(selectedUID: "u3", connectedName: nil,
+                                          knownName: "External USB Audio Interface Microphone Input 3", activeName: "Wireless microphone")
+        check(longGone.full.hasSuffix("(not connected)") && longGone.short.count == SoloText.shortNameLimit && longGone.notConnected,
+              "long unplugged name: \(longGone)")
+        let unknown = SoloText.chosenMic(selectedUID: "u4", connectedName: nil, knownName: nil, activeName: "Wireless microphone")
+        check(unknown.full == "Wireless microphone" && !unknown.notConnected,
+              "unknown chosen name falls back to the mic in use: \(unknown)")
+
+        // Where the cleaned voice goes: one text, shown in the panel's "i" and in Settings.
+        check(SoloText.micHint.contains(SoloText.micName), "mic hint names the virtual mic")
+        check(SoloText.replayPrivacy == "The saved audio includes colleagues' voices near you.", "replay privacy line")
+
         if failures == 0 { print("solo_text_test: all passed") } else { print("solo_text_test: \(failures) failed"); exit(1) }
     }
 }

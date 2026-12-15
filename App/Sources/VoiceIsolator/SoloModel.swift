@@ -82,6 +82,14 @@ protocol SoloModel: ObservableObject {
     func saveDiagnostics()
 }
 
+extension SoloModel {
+    /// The "Only my voice" row's "i" (the panel and its review render read this one text).
+    var onlyMyVoiceInfo: String {
+        SoloText.onlyMyVoiceInfo(trainedOn: hasVoiceSample ? activeInputName : nil, on: onlyMyVoice,
+                                 modeTitle: isolationMode.title, modeCaption: isolationMode.caption)
+    }
+}
+
 extension AppController: SoloModel {
     var versionText: String { Self.appVersion }
 
