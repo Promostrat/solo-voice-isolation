@@ -5,11 +5,11 @@ import Foundation
 /// Raycast dictation starts and stops on plain F18. Audio reaches Raycast about 0.5 s behind his
 /// voice (the gate's 300 ms look-ahead, the chunk and the cushion), so stopping right after the
 /// last word lost the tail. While the app runs, an event tap (DictationKeyTap) sees F18 first:
-/// - **Start** (the driver counts no app on the virtual mic): F18 passes straight through, and
-///   the real mic is opened at once so the first words aren't clipped.
-/// - **Stop** (the driver counts an app): the press and its release are swallowed. Off the tap's
-///   callback, macOS is asked whether an app really reads the virtual mic (the driver's count can
-///   be a phantom); if not, it was a start after all and F18 is sent at once. Otherwise, once
+/// - **Start** (the cached answer says no app reads the virtual mic, ListenerCache): F18 passes
+///   straight through, and the real mic is opened at once so the first words aren't clipped.
+/// - **Stop** (the cached answer says an app reads): the press and its release are swallowed. Off
+///   the tap's callback, macOS is asked afresh; if nobody really reads, it was a start after all
+///   and F18 is sent at once. Otherwise, once
 ///   every mic sample heard before the press has been played into the virtual mic, plus a margin
 ///   for the driver and the reading app, the tap posts its own F18 (tagged, so it passes
 ///   through). Never later than `holdCap`.
@@ -42,7 +42,7 @@ enum DictationKey {
         let why: String
         switch outcome {
         case .notListening:
-            return "F18 start sent after \(heldMs) ms (the driver's listener count was stale; no app was reading)"
+            return "F18 start sent after \(heldMs) ms (no app was really reading the virtual mic)"
         case .delivered: why = "audio delivered"
         case .capReached: why = "cap reached"
         case .audioStopped: why = "audio stopped"
@@ -77,8 +77,8 @@ struct DeliveryTarget: Equatable {
 
 /// What the tap knows at an F18 press: cheap reads only (the callback must be fast).
 struct PressContext: Equatable {
-    /// The driver counts an app on the virtual mic (or can't say). May be a phantom: confirmed
-    /// off the callback (`DictationKeyRules.confirm`).
+    /// The cached answer says an app reads the virtual mic. May be stale: confirmed off the
+    /// callback (`DictationKeyRules.confirm`).
     var maybeListening: Bool
     /// Nil when audio isn't running or positions aren't known yet: then F18 is never held.
     var target: DeliveryTarget?
@@ -86,7 +86,7 @@ struct PressContext: Equatable {
 
 enum PassReason: Equatable {
     case notF18, ownEvent, modifiers, featureOff, release, repeatOfPassedPress
-    /// Start: the driver counts no app.
+    /// Start: no app reads the virtual mic (cached answer).
     case noAppListening
     /// An app may listen but audio positions aren't available: never swallow without a sure send.
     case audioNotRunning
@@ -309,6 +309,108 @@ struct DictationKeyRules {
     var needsPolling: Bool { hold != nil || verifyAt != nil }
 
     private static func ms(_ seconds: TimeInterval) -> Int { Int((max(0, seconds) * 1000).rounded()) }
+}
+
+/// What the F18 setting is doing (1.4.0).
+enum DictationKeyState: Equatable {
+    /// The setting is off: F18 goes straight to the dictating app.
+    case off
+    /// On, but Accessibility isn't allowed, so no tap: F18 works as before.
+    case needsPermission
+    /// On and the tap is installed.
+    case active
+    /// Allowed, but macOS refused the tap: F18 works as before.
+    case failed
+    /// A held F18 didn't stop the dictating app: F18 passes straight through until the app
+    /// restarts.
+    case notResponding
+
+    var logText: String {
+        switch self {
+        case .off: return "off"
+        case .needsPermission: return "needs Accessibility permission (F18 passes straight through)"
+        case .active: return "on"
+        case .failed: return "couldn't watch the key (F18 passes straight through)"
+        case .notResponding: return "Raycast didn't respond to the held F18; passing F18 straight through"
+        }
+    }
+}
+
+extension DictationKeyState {
+    /// The menu bar panel's one-line F18 caption (Caleb, 15 Dec 2026, 1.4.1).
+    func panelCaption(lastHold: LastHold?) -> String {
+        switch self {
+        case .active:
+            // One line in the 320 pt panel: after a hold its time replaces the description.
+            guard let lastHold else { return "F18: holds the stop until your last words arrive" }
+            return "F18: " + lastHold.text
+        case .off: return "F18: goes straight to Raycast (off)"
+        case .needsPermission: return "F18: goes straight to Raycast (needs Accessibility)"
+        case .notResponding: return "F18: goes straight to Raycast (Raycast didn't respond)"
+        case .failed: return "F18: goes straight to Raycast (couldn't watch the key)"
+        }
+    }
+}
+
+/// The last held stop, for the panel caption.
+struct LastHold: Equatable {
+    var ms: Int
+    var outcome: HoldOutcome
+
+    /// Only stops are shown (not starts sent at once, flushes or stopped audio).
+    static func from(_ outcome: HoldOutcome, heldMs: Int) -> LastHold? {
+        outcome.isStop ? LastHold(ms: heldMs, outcome: outcome) : nil
+    }
+
+    var text: String {
+        outcome == .capReached
+            ? "last stop sent at the \(Int(DictationKey.holdCap)) s cap"
+            : String(format: "last stop held %.2f s for your last words", Double(ms) / 1000)
+    }
+}
+
+/// The panel's orange "Mac busy" caption: the raw mic stood in for late processing within the
+/// last `seconds` (1.4.1).
+enum BusyCaption {
+    static let seconds: TimeInterval = 10
+    static let text = "Mac busy: passing your mic unfiltered"
+
+    static func show(lastUnfiltered: TimeInterval?, now: TimeInterval) -> Bool {
+        guard let lastUnfiltered else { return false }
+        return now - lastUnfiltered <= seconds
+    }
+}
+
+/// Whether an app reads the virtual mic, as the F18 tap sees it inside its callback (1.4.1).
+/// The main thread stores macOS's answer each time it evaluates who needs the mic (every listener
+/// event, and every 2 s while the virtual mic runs). The driver's own count is not used: live on
+/// 15 Dec it read 0 while Raycast was listening (and earlier stuck at 1). Right after a start is
+/// passed the answer is "listening" for `optimisticSeconds` (Raycast is about to open the mic),
+/// so the next press is treated as a stop even if the main thread hasn't seen Raycast yet; a
+/// wrong "listening" costs only the background check's ~20 ms before F18 is sent.
+struct ListenerCache {
+    static let optimisticSeconds: TimeInterval = 4
+
+    private var listening = false
+    private var optimisticUntil: TimeInterval?
+
+    /// The main thread's latest answer. A real "listening" ends the optimistic window, so a
+    /// later "nobody" (Raycast stopped) counts at once.
+    mutating func set(listening: Bool) {
+        self.listening = listening
+        if listening { optimisticUntil = nil }
+    }
+
+    /// A start was just passed through.
+    mutating func markStarting(now: TimeInterval) {
+        optimisticUntil = now + Self.optimisticSeconds
+    }
+
+    func value(now: TimeInterval) -> Bool {
+        if listening { return true }
+        if let until = optimisticUntil, now < until { return true }
+        return false
+    }
 }
 
 /// Where "delivered" is, in samples at 48 kHz (the output timeline's rate).

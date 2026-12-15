@@ -4,9 +4,9 @@ import Foundation
 
 /// What the key tap asks the app. Called on the tap's thread, except `appListening`.
 struct DictationKeyHooks {
-    /// Cheap (one property read, for the callback): the driver counts an app on the virtual mic,
-    /// or can't say. False only when nobody can be listening.
-    var driverSaysListening: () -> Bool
+    /// Instant (for the callback, no audio-system calls): the main thread's cached answer to
+    /// "does an app read the virtual mic?" (ListenerSnapshot.cachedListening).
+    var cachedListening: () -> Bool
     /// macOS's list of processes reading the virtual mic (tens of ms of audio-system calls).
     /// Never called inside the tap callback: on a background queue.
     var appListening: () -> Bool
@@ -14,8 +14,10 @@ struct DictationKeyHooks {
     var pressTarget: () -> DeliveryTarget?
     /// The reader's position in that session, or nil when the session is over.
     var played: (_ session: UInt64) -> UInt64?
-    /// F18 started dictation: open the real mic now.
+    /// F18 started dictation: open the real mic now, and treat the next press as a stop.
     var prewarm: () -> Void
+    /// A held stop was sent (for the panel's "last stop held" caption).
+    var stopSent: (_ outcome: HoldOutcome, _ heldMs: Int) -> Void
     /// A held stop didn't stop the app: the tap passes F18 through from now on.
     var notResponding: () -> Void
     var log: (String) -> Void
@@ -48,7 +50,7 @@ struct DictationKeyTapSystem {
 ///
 /// - Only keyDown and keyUp are tapped; anything but keycode 79 (F18), and Escape during a hold,
 ///   is returned unchanged before any other field is read.
-/// - The callback makes no audio-system calls beyond the driver's count (one property read).
+/// - The callback makes no audio-system calls: start vs stop comes from a cached answer.
 ///   macOS's real listener check runs on `checkQueue` and its answer comes back to the tap
 ///   thread. A decision slower than `DictationKey.slowDecision` cancels the hold and passes the
 ///   key; a tap timeout (macOS passed the key on itself) cancels the hold, never sending a
@@ -194,7 +196,7 @@ final class DictationKeyTap: @unchecked Sendable {
         let decision = rules.decide(press, featureOn: true, now: entered) { [hooks] in
             // The press position first: it is "now".
             let target = hooks.pressTarget()
-            return PressContext(maybeListening: hooks.driverSaysListening(), target: target)
+            return PressContext(maybeListening: hooks.cachedListening(), target: target)
         }
         if case .hold = decision {
             let took = Self.now() - entered
@@ -313,6 +315,7 @@ final class DictationKeyTap: @unchecked Sendable {
         events.forEach(system.post)
         rules.noteSent(outcome, now: Self.now())
         hooks.log(line)
+        if outcome.isStop { hooks.stopSent(outcome, heldMs) }
         return true
     }
 

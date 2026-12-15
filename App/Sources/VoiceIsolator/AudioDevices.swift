@@ -396,40 +396,47 @@ final class VirtualMicUsageWatcher {
     }
 }
 
-/// The virtual mic and the main thread's latest "an app listens" answer, for the F18 tap.
-/// - `driverSaysListening` (inside the tap's callback): only the driver's count, one property
-///   read well under a millisecond. 0 means nobody (it can be too high, a phantom listener,
-///   but has not been seen too low). A driver too old to count says "maybe".
-/// - `appListeningNow` (never inside the callback): macOS's list of processes reading the virtual
-///   mic, the source AudioDevices.virtualMicUsers trusts over the driver (18 ms median, 111 ms
-///   worst over 50 reads on the MacBook Pro). The stored answer is used only where macOS can't
-///   say (before macOS 14).
+/// The virtual mic and whether an app listens, for the F18 tap (1.4.1).
+/// - `cachedListening` (inside the tap's callback, no audio-system calls): the main thread's
+///   latest answer from macOS's list of readers, plus a few optimistic seconds after a start
+///   (ListenerCache). The driver's own count is not used here: live on 15 Dec it read 0 while
+///   Raycast listened, and before that it stuck at 1.
+/// - `appListeningNow` (never inside the callback): asks macOS afresh (18 ms median, 111 ms worst
+///   over 50 reads on the MacBook Pro). The stored answer is used only where macOS can't say
+///   (before macOS 14).
 final class ListenerSnapshot: @unchecked Sendable {
     private let lock = NSLock()
     private var device: AudioDeviceID = 0
-    private var listening = false
+    private var cache = ListenerCache()
+    private var lastAnswer = false
 
+    /// Main thread, every time it works out who needs the mic.
     func set(device: AudioDeviceID, appListening: Bool) {
         lock.lock()
         self.device = device
-        listening = appListening
+        lastAnswer = appListening
+        cache.set(listening: appListening)
         lock.unlock()
     }
 
-    func driverSaysListening() -> Bool {
+    /// The tap passed a start: the app is about to listen.
+    func markStarting() {
         lock.lock()
-        let device = self.device
+        cache.markStarting(now: ProcessInfo.processInfo.systemUptime)
         lock.unlock()
-        guard device != 0 else { return false } // no virtual mic: nobody can listen
-        return AudioDevices.driverListenerCount(device) != 0
+    }
+
+    func cachedListening() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return device != 0 && cache.value(now: ProcessInfo.processInfo.systemUptime)
     }
 
     func appListeningNow() -> Bool {
         lock.lock()
-        let (device, cached) = (self.device, listening)
+        let (device, cached) = (self.device, lastAnswer)
         lock.unlock()
         guard device != 0 else { return false } // no virtual mic: nobody can listen
-        if AudioDevices.driverListenerCount(device) == 0 { return false }
         if #available(macOS 14.0, *), let readers = AudioDevices.processesReading(device) {
             return MicDemand.appListening(virtualMicPresent: true, users: readers)
         }

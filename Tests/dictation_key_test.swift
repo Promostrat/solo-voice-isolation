@@ -43,6 +43,8 @@ enum DictationKeyTest {
         passedReleaseDuringHold()
         escapeAndCancel()
         echoAndVerification()
+        listenerCache()
+        panelCaption()
         deliveryMath()
         logLines()
         if failures > 0 {
@@ -282,6 +284,54 @@ enum DictationKeyTest {
         start.noteSent(.notListening, now: 0)
         check(start.verifyDue(now: 5) == nil, "starts aren't checked")
         check(!start.needsPolling, "nothing to poll")
+    }
+
+    /// 1.4.1: the tap decides start vs stop from the main thread's cached answer (macOS's list of
+    /// readers), never the driver's count, which read 0 while Raycast listened (live, 13:41).
+    static func listenerCache() {
+        var c = ListenerCache()
+        check(!c.value(now: 0), "starts as nobody listening")
+        // The 13:41 case: the driver said 0, macOS said 1: the main thread stores macOS's answer.
+        c.set(listening: true)
+        check(c.value(now: 1), "macOS says Raycast listens: a press is a stop")
+        var r = DictationKeyRules()
+        check(r.decide(down(), featureOn: true, now: 1) { PressContext(maybeListening: c.value(now: 1), target: target) } == .hold(target),
+              "the 13:41 scenario is held")
+        c.set(listening: false)
+        check(!c.value(now: 2), "nobody listens: a press is a start")
+        // Optimistic after a start passes: Raycast is about to listen, so the next press is a stop.
+        c.markStarting(now: 10)
+        check(c.value(now: 10.5), "right after a start: treated as listening")
+        c.set(listening: false) // the main thread re-checks before Raycast opens the mic
+        check(c.value(now: 12), "an early 'nobody' doesn't undo the optimistic flag")
+        check(!c.value(now: 10 + ListenerCache.optimisticSeconds + 0.01), "lapses if no app starts listening")
+        c.markStarting(now: 20)
+        c.set(listening: true)
+        c.set(listening: false) // Raycast listened and stopped again: the real answer wins
+        check(!c.value(now: 20.5), "a real listen then stop ends the optimistic flag")
+        check(ListenerCache.optimisticSeconds == 4, "optimistic as long as the mic warm-up (MicDemand.prewarmSeconds)")
+    }
+
+    static func panelCaption() {
+        check(DictationKeyState.active.panelCaption(lastHold: nil) == "F18: holds the stop until your last words arrive", "on")
+        check(DictationKeyState.active.panelCaption(lastHold: LastHold(ms: 620, outcome: .delivered))
+              == "F18: last stop held 0.62 s for your last words", "after a hold (replaces the description: one line)")
+        check(DictationKeyState.active.panelCaption(lastHold: LastHold(ms: 2000, outcome: .capReached))
+              == "F18: last stop sent at the 2 s cap", "after the cap")
+        check(DictationKeyState.off.panelCaption(lastHold: nil) == "F18: goes straight to Raycast (off)", "off")
+        check(DictationKeyState.needsPermission.panelCaption(lastHold: nil) == "F18: goes straight to Raycast (needs Accessibility)", "no permission")
+        check(DictationKeyState.notResponding.panelCaption(lastHold: LastHold(ms: 620, outcome: .delivered))
+              == "F18: goes straight to Raycast (Raycast didn't respond)", "not responding (no hold time)")
+        check(DictationKeyState.failed.panelCaption(lastHold: nil) == "F18: goes straight to Raycast (couldn't watch the key)", "failed")
+        check(LastHold.from(.delivered, heldMs: 5) != nil && LastHold.from(.escape, heldMs: 5) != nil
+              && LastHold.from(.capReached, heldMs: 2000) != nil, "stops are shown")
+        check(LastHold.from(.notListening, heldMs: 20) == nil && LastHold.from(.tapStopping, heldMs: 5) == nil
+              && LastHold.from(.audioStopped, heldMs: 5) == nil, "starts, flushes and stopped audio aren't")
+        // Mac busy caption: shown for 10 s after the raw mic last stood in.
+        check(BusyCaption.show(lastUnfiltered: nil, now: 5) == false, "never stood in: no caption")
+        check(BusyCaption.show(lastUnfiltered: 100, now: 109.9), "within 10 s: caption")
+        check(!BusyCaption.show(lastUnfiltered: 100, now: 110.1), "after 10 s: gone")
+        check(BusyCaption.text == "Mac busy: passing your mic unfiltered", "busy text")
     }
 
     static func deliveryMath() {

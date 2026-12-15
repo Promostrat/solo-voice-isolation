@@ -4,6 +4,40 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream; every change below is in the app or the scripts.
 
+## 1.4.1 (15 Dec 2026): F18 stop decided from macOS's answer; panel captions
+
+- **Bug (live, 13:41 on 15 Dec):** every F18 press passed through as a start, including stops
+  while Raycast was reading the virtual mic. 1.4.0 decided start versus stop inside the key
+  handler from the driver's listener count, and the log shows the driver reporting 0 while macOS
+  reported Raycast reading ("driver reports 0 listener(s), macOS reports 1"). Earlier the same
+  count stuck at 1. The background check also trusted a driver count of 0.
+- **Fix:** the driver's count is no longer used for F18 at all. The key handler reads a cached
+  answer that the main thread refreshes from macOS's list of reading processes every time it works
+  out who needs the mic (each listener event, and every 2 s while the virtual mic runs). Right
+  after a start is passed the answer is "listening" for 4 s (Raycast is about to open the mic), so
+  the next press is a stop even before the main thread has seen Raycast; a real "listening" then
+  "nobody" ends that early. A stale "listening" (Raycast already stopped) costs only the
+  background check: the press is swallowed and F18 sent within about 20 to 50 ms. The background
+  check asks macOS only.
+- **Panel captions** (Caleb's request): under the status line, one small grey line for F18:
+  "F18: holds the stop until your last words arrive", replaced after each held stop by "F18: last
+  stop held 0.62 s for your last words" (or "F18: last stop sent at the 2 s cap"); "F18: goes
+  straight to Raycast (off)", "(needs Accessibility)", "(Raycast didn't respond)" or "(couldn't
+  watch the key)". While the raw mic has stood in for late processing in the last 10 s of the
+  session, an orange "Mac busy: passing your mic unfiltered" line above it (not while the red
+  busy warning already shows).
+- **Accessibility granted after launch** is picked up without a restart: the app listens for
+  macOS's Accessibility-change announcement and re-checks 0.3 s and 1.5 s later (and whenever
+  Settings opens). On 15 Dec the tap came on at 13:41:10.371, 15 s after launch, with no Settings
+  window involved, which fits the announcement path. Each state change is now logged with what
+  triggered the check ("checked: macOS announced an Accessibility change", "Settings opened",
+  "launch", "setting changed").
+- Tests: `Tests/dictation_key_test.swift` (the cached answer: the 13:41 case is held, optimistic
+  after a start, lapses after 4 s, a real stop ends it; the panel caption texts; the busy window),
+  `Tests/dictation_key_tap_test.swift` (stale "listening" swallowed then sent in under 100 ms;
+  the press after a passed start held; the held stop reported to the panel; the cached answer read
+  after the press position).
+
 ## 1.4.0 (15 Dec 2026): F18 dictation tail-saver
 
 Caleb's request: Raycast dictation starts and stops on plain F18, and audio reaches Raycast about

@@ -1,30 +1,5 @@
 import SwiftUI
 
-/// What the F18 setting is doing (1.4.0).
-enum DictationKeyState: Equatable {
-    /// The setting is off: F18 goes straight to the dictating app.
-    case off
-    /// On, but Accessibility isn't allowed, so no tap: F18 works as before.
-    case needsPermission
-    /// On and the tap is installed.
-    case active
-    /// Allowed, but macOS refused the tap: F18 works as before.
-    case failed
-    /// A held F18 didn't stop the dictating app: F18 passes straight through until the app
-    /// restarts.
-    case notResponding
-
-    var logText: String {
-        switch self {
-        case .off: return "off"
-        case .needsPermission: return "needs Accessibility permission (F18 passes straight through)"
-        case .active: return "on"
-        case .failed: return "couldn't watch the key (F18 passes straight through)"
-        case .notResponding: return "Raycast didn't respond to the held F18; passing F18 straight through"
-        }
-    }
-}
-
 /// Settings section for the F18 tail-saver. Takes plain values, so it renders off-screen
 /// without the app's controller.
 struct DictationKeySection: View {
@@ -74,6 +49,26 @@ struct DictationKeySection: View {
         case .active: return "Allowed"
         case .failed: return "Allowed, but not working"
         case .needsPermission, .off, .notResponding: return "Not allowed"
+        }
+    }
+}
+
+/// The panel's small captions under the status line (1.4.1): what F18 does now, and an orange
+/// note while the raw mic stands in for late processing. Plain values, so it renders off-screen.
+struct PanelStatusCaptions: View {
+    let f18: String
+    let busy: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if busy {
+                Text(BusyCaption.text)
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(f18)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

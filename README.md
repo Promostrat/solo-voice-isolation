@@ -94,6 +94,8 @@ to cut it off. With **Hold F18 until dictation audio is delivered** on (Settings
 - Cmd, Option, Control or Shift with F18, and every other key, pass through untouched. Keys you
   type during that short wait reach apps before the delayed F18, except **Escape**: it sends the
   held F18 at once and then the Escape, so the dictation stops (keeping its text) first.
+- The menu bar panel shows one small line under the status: what F18 does now, and after each
+  stop how long it was held ("F18: last stop held 0.62 s for your last words").
 - If the dictating app is still listening 1.5 s after the app sent F18, the app concludes the
   dictating app ignored it, and F18 goes straight through until you quit and reopen Mac Voice
   Isolator (Settings shows "Raycast didn't respond to the held F18; passing F18 straight

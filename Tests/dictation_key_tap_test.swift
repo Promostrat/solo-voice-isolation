@@ -24,7 +24,7 @@ enum DictationKeyTapTest {
     /// Fake app and system. Called from the tap thread and the check queue: everything locked.
     final class Fake: @unchecked Sendable {
         private let lock = NSLock()
-        private var _driverSays = true
+        private var _cached = true
         private var _listening = true
         private var _target: DeliveryTarget? = DeliveryTarget(position: 1000, session: 3)
         private var _played: UInt64 = 0
@@ -37,9 +37,10 @@ enum DictationKeyTapTest {
         private(set) var order: [String] = []
         private(set) var enables: [Bool] = []
         private(set) var listenCheckThreads: [String] = []
+        private(set) var stops: [(HoldOutcome, Int)] = []
 
         func set(_ body: (Fake) -> Void) { lock.lock(); body(self); lock.unlock() }
-        var driverSays: Bool { get { locked { _driverSays } } set { set { $0._driverSays = newValue } } }
+        var cached: Bool { get { locked { _cached } } set { set { $0._cached = newValue } } }
         var listening: Bool { get { locked { _listening } } set { set { $0._listening = newValue } } }
         var target: DeliveryTarget? { get { locked { _target } } set { set { $0._target = newValue } } }
         var played: UInt64 { get { locked { _played } } set { set { $0._played = newValue } } }
@@ -52,7 +53,7 @@ enum DictationKeyTapTest {
 
         func hooks() -> DictationKeyHooks {
             DictationKeyHooks(
-                driverSaysListening: { [self] in locked { order.append("driver"); return _driverSays } },
+                cachedListening: { [self] in locked { order.append("cached"); return _cached } },
                 appListening: { [self] in
                     locked { listenCheckThreads.append(Thread.current.name ?? "") }
                     usleep(20_000) // macOS's check takes tens of ms
@@ -64,7 +65,9 @@ enum DictationKeyTapTest {
                     return locked { order.append("target"); return _target }
                 },
                 played: { [self] session in locked { session == _target?.session ? _played : nil } },
-                prewarm: { [self] in locked { prewarms += 1 } },
+                // As AppController's hook: warm the mic and treat the next press as a stop.
+                prewarm: { [self] in locked { prewarms += 1; _cached = true } },
+                stopSent: { [self] outcome, ms in locked { stops.append((outcome, ms)) } },
                 notResponding: { [self] in locked { notResponding += 1 } },
                 log: { [self] line in locked { logs.append(line) } })
         }
@@ -138,20 +141,22 @@ enum DictationKeyTapTest {
         defer { tap.stop() }
         check(passes(tap, key(0, down: true)) && passes(tap, key(80, down: true)), "other keys pass")
         check(f.locked { f.order.isEmpty }, "other keys read nothing")
-        // Start: the driver counts nobody: passes at once, warms the mic, no macOS check.
-        f.driverSays = false
+        // Start: the cached answer says nobody listens: passes at once, warms the mic, no macOS check.
+        f.cached = false
         check(passes(tap, key(f18, down: true, flags: .maskSecondaryFn)), "start passes")
         check(f.snapshot().prewarms == 1, "start warmed the mic")
         check(f.snapshot().logs.last == "F18 passed through: no app listening", "start logged")
-        // The press position is read before the driver's count (the press is "now").
-        check(f.locked { f.order } == ["target", "driver"], "target read first: \(f.locked { f.order })")
-        // The app starts listening while F18 is still down: its autorepeat passes, never holds.
-        f.driverSays = true
+        // The press position is read before the cached answer (the press is "now").
+        check(f.locked { f.order } == ["target", "cached"], "target read first: \(f.locked { f.order })")
+        // The fake's warm-up hook marks the app as about to listen (as AppController's does;
+        // ListenerCache is tested in dictation_key_test): its autorepeat still passes.
         check(passes(tap, key(f18, down: true, repeating: true)), "repeat of a passed start passes")
         check(passes(tap, key(f18, down: false)), "start release passes")
         usleep(50_000)
         check(f.locked { f.listenCheckThreads.isEmpty }, "no macOS check on a start")
         check(f.snapshot().posted.isEmpty, "nothing posted on a start")
+        // Optimistic after the start (1.4.1): the next press is a stop, held.
+        check(!passes(tap, key(f18, down: true)), "the press after a start is held as a stop")
     }
 
     static func modifiers() {
@@ -198,9 +203,12 @@ enum DictationKeyTapTest {
         let logs = f.snapshot().logs
         check(logs.contains { $0.hasPrefix("F18 stop held ") && $0.hasSuffix(" ms (audio delivered)") }, "hold logged: \(logs)")
         check(logs.contains("F18 pressed again during a hold: ignored"), "second press logged")
+        let stops = f.locked { f.stops }
+        check(stops.count == 1 && stops.first?.0 == .delivered && (stops.first?.1 ?? -1) >= 0, "panel told of the held stop: \(stops)")
     }
 
-    /// The driver counts a phantom; macOS says nobody reads: it was a start, sent at once.
+    /// Stale "listening" (Raycast already stopped, or a phantom): macOS says nobody reads, so it
+    /// was a start: swallowed, then sent within tens of ms.
     static func phantomListener() {
         let f = Fake()
         f.listening = false
@@ -211,7 +219,8 @@ enum DictationKeyTapTest {
         waitUntil(1) { f.snapshot().posted.count >= 2 }
         let waited = Date().timeIntervalSince(t0)
         check(f.snapshot().posted.count == 2, "start sent: \(f.snapshot().posted.count)")
-        check(waited < 0.2, "sent right after the check: \(waited) s")
+        check(waited < 0.1, "sent right after the check (~20 ms here): \(waited) s")
+        check(f.locked { f.stops.isEmpty }, "a start isn't shown as a held stop")
         check(f.snapshot().prewarms == 1, "a start warms the mic")
         check(f.snapshot().logs.last?.hasPrefix("F18 start sent after") == true, "logged: \(f.snapshot().logs)")
         check(!passes(tap, key(f18, down: false)), "its release swallowed (its pair was sent)")
@@ -318,7 +327,7 @@ enum DictationKeyTapTest {
         usleep(1_800_000)
         check(g.snapshot().notResponding == 0, "stopped listening: no switch")
         g.listening = true
-        g.driverSays = true
+        g.cached = true
         usleep(100_000)
         check(!passes(tap2, key(f18, down: true)), "still holding stops")
     }

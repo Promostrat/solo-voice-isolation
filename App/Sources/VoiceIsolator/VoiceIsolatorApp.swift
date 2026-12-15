@@ -134,7 +134,12 @@ struct MenuView: View {
                     .help("Turn processing on or off. When off, your mic passes through unchanged.")
             }
 
-            status
+            VStack(alignment: .leading, spacing: 3) {
+                status
+                // F18 tail-saver and busy-Mac captions (Caleb, 15 Dec 2026, 1.4.1).
+                PanelStatusCaptions(f18: c.dictationKeyState.panelCaption(lastHold: c.lastF18Hold),
+                                    busy: c.recentlyUnfiltered && c.warningText == nil)
+            }
 
             Divider()
 

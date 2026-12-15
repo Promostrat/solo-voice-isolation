@@ -22,9 +22,15 @@ final class AppController: ObservableObject {
     @Published var selectedInputUID: String { didSet { save(); restart() } }
     /// F18 tail-saver (Caleb, 15 Dec 2026, 1.4.0): hold the F18 that stops dictation until the
     /// audio up to the press has reached the dictating app. Default on.
-    @Published var holdF18: Bool { didSet { save(); updateKeyTap(promptIfNeeded: holdF18 && !oldValue) } }
-    /// What the F18 setting is doing now (Settings shows it).
+    @Published var holdF18: Bool { didSet { save(); updateKeyTap(promptIfNeeded: holdF18 && !oldValue, reason: "setting changed") } }
+    /// What the F18 setting is doing now (Settings and the panel show it).
     @Published private(set) var dictationKeyState: DictationKeyState = .off
+    /// The last held stop this app session (the panel's F18 caption, 1.4.1).
+    @Published private(set) var lastF18Hold: LastHold?
+    /// The raw mic stood in for late processing within the last `BusyCaption.seconds` of this
+    /// session (the panel's orange "Mac busy" caption, 1.4.1).
+    @Published private(set) var recentlyUnfiltered = false
+    private var lastUnfilteredAt: TimeInterval?
 
     // Live state.
     @Published private(set) var inputs: [AudioDevice] = []
@@ -217,11 +223,11 @@ final class AppController: ObservableObject {
         ) { [weak self] _ in
             for delay in [0.3, 1.5] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                    MainActor.assumeIsolated { self?.updateKeyTap(promptIfNeeded: false) }
+                    MainActor.assumeIsolated { self?.updateKeyTap(promptIfNeeded: false, reason: "macOS announced an Accessibility change") }
                 }
             }
         }
-        updateKeyTap(promptIfNeeded: holdF18)
+        updateKeyTap(promptIfNeeded: holdF18, reason: "launch")
     }
 
     /// Loads the models now, so the first dictation doesn't wait ~1 s for them.
@@ -447,6 +453,8 @@ final class AppController: ObservableObject {
         lastLoggedUnderruns = 0
         lastLoggedOverflows = 0
         lastUnfilteredFrames = 0
+        lastUnfilteredAt = nil
+        setIfChanged(\.recentlyUnfiltered, false)
         unfilteredNotes = UnfilteredNotes()
     }
 
@@ -531,7 +539,7 @@ final class AppController: ObservableObject {
     /// WindowVisibilityReader). Showing opens the mic at once so its meters work; hiding
     /// closes it after `PreviewHold.closeDelay` if nothing else needs it.
     func previewWindow(_ source: PreviewSource, visible: Bool) {
-        if source == .settings && visible { updateKeyTap(promptIfNeeded: false) }
+        if source == .settings && visible { updateKeyTap(promptIfNeeded: false, reason: "Settings opened") }
         switch previewHold.set(source, visible: visible) {
         case .none:
             break
@@ -585,7 +593,10 @@ final class AppController: ObservableObject {
             let unfiltered = pipeline.unfilteredFrames
             let behind = stats.load > 1.0 || overflows != lastOverflows || unfiltered != lastUnfilteredFrames
             lastOverflows = overflows
+            let now = ProcessInfo.processInfo.systemUptime
+            if unfiltered != lastUnfilteredFrames { lastUnfilteredAt = now }
             lastUnfilteredFrames = unfiltered
+            setIfChanged(\.recentlyUnfiltered, BusyCaption.show(lastUnfiltered: lastUnfilteredAt, now: now))
             if let line = unfilteredNotes.line(frames: unfiltered, events: pipeline.unfilteredStretches,
                                                now: ProcessInfo.processInfo.systemUptime) {
                 Diag.note(line)
@@ -1013,7 +1024,7 @@ final class AppController: ObservableObject {
     /// Installs the F18 tap when the setting is on and Accessibility is allowed, removes it
     /// otherwise (F18 then reaches Raycast directly, as before 1.4.0). `promptIfNeeded`: the
     /// setting was just turned on (or is on at launch): ask macOS for the permission, once ever.
-    func updateKeyTap(promptIfNeeded: Bool) {
+    func updateKeyTap(promptIfNeeded: Bool, reason: String) {
         let trusted: Bool
         if holdF18 && promptIfNeeded && !defaults.bool(forKey: "holdF18AccessibilityPrompted") {
             defaults.set(true, forKey: "holdF18AccessibilityPrompted")
@@ -1046,7 +1057,7 @@ final class AppController: ObservableObject {
             keyTap = nil
         }
         if state != dictationKeyState {
-            Diag.note("F18 key hold: \(state.logText)")
+            Diag.note("F18 key hold: \(state.logText) (checked: \(reason))")
             dictationKeyState = state
         }
     }
@@ -1062,18 +1073,22 @@ final class AppController: ObservableObject {
         let snapshot = listenerSnapshot
         let session = pipeline.deliverySession
         return DictationKeyHooks(
-            driverSaysListening: { snapshot.driverSaysListening() },
+            cachedListening: { snapshot.cachedListening() },
             appListening: { snapshot.appListeningNow() },
             pressTarget: { session.pressTarget() },
             played: { session.played(session: $0) },
             prewarm: { [weak self] in
+                snapshot.markStarting() // the next press is a stop, even before Raycast is seen
                 Task { @MainActor in self?.prewarmMic() }
+            },
+            stopSent: { [weak self] outcome, ms in
+                Task { @MainActor in self?.lastF18Hold = LastHold.from(outcome, heldMs: ms) }
             },
             notResponding: { [weak self] in
                 Task { @MainActor in
                     guard let self else { return }
                     self.keyHoldNotResponding = true
-                    self.updateKeyTap(promptIfNeeded: false) // removes the tap: F18 goes straight through
+                    self.updateKeyTap(promptIfNeeded: false, reason: "held F18 ignored") // removes the tap: F18 goes straight through
                 }
             },
             log: { Diag.note($0) })
