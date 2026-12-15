@@ -24,3 +24,24 @@ Triage at the next milestone. Not in the build queue unless Caleb says "now".
   icon and a panel line for that dictation, a log line, and the session summary records it. Back to
   the chosen mode at the next dictation. Caleb, 10 Dec 2026: build after the replay report, and only
   if it shows the Speaker gate falling behind.
+- **Rebrand and UI polish** (Caleb, 15 Dec 2026): a more distinctive name, an app icon carried over
+  from the menu bar waveform circle he likes, and a polish of the menu bar panel and Settings, which
+  he finds functional but too wordy and dated ("ripped out of Windows 2000"). **Name chosen: Solo**
+  (Caleb, 15 Dec 2026; check for clashes with existing Mac apps before committing). Plan: its own
+  session after 1.5.0 ships; mock-ups approved before building. Virtual mic renamed to **"Solo Microphone (Isolated)"**
+  (Caleb, 15 Dec 2026): one driver reinstall with his password, then re-pick it in Raycast.
+  **App icon chosen: 1C** (Caleb, 15 Dec 2026, changed from 1A "more balanced"): dark graphite
+  rounded-square tile, one luminous teal-green waveform vertically centred and crisp, fainter grey
+  waveforms above and below fading towards the edges, subtle vignette. Codex draft in
+  `docs/design/solo-icon-1C-draft.png`; to be redrawn as a clean vector for every size.
+  **Menu bar icon to match 1C, heavily simplified** (Caleb, 15 Dec 2026): in line with macOS menu
+  bar icons, single colour (white/template), keeping the existing colour change to red on a problem
+  (e.g. an untrained mic selected); shown to him before use.
+  **Panel and Settings look: option 1, native macOS + Solo green** (Caleb, 15 Dec 2026): follows
+  light/dark mode; grouped cards with small icons; far less text, explanations behind an "i";
+  1C's teal-green as the accent (listening dot, meters, switches). Approved mock-up (left column)
+  in `docs/design/panel-style-options.png` (source `.html` beside it); Settings to follow the same style.
+  Notes on the mock-up (Caleb, 15 Dec 2026): "Only my voice" gets a targeting-style symbol (e.g. a
+  scope / crosshair, SF Symbol `scope`); the background-noise symbol is fine but far too small: make
+  the row icons properly sized; replace the word "Settings…" with a bigger cog alone. **Build after
+  1.5.0 is installed, in a fresh session** (Caleb, 15 Dec 2026).

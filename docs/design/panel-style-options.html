@@ -1,0 +1,105 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Silkscreen&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#d9dbe0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;padding:28px;display:flex;gap:28px;align-items:flex-start}
+.col{display:flex;flex-direction:column;gap:10px;align-items:center}.cap{font:600 15px system-ui;color:#222}.sub{font:12px system-ui;color:#555;max-width:300px;text-align:center}
+.wave{width:22px;height:14px}
+/* A native */
+.A{width:300px;border-radius:14px;padding:14px;box-shadow:0 12px 30px rgba(0,0,0,.25);font-size:13px}
+.A.light{background:rgba(246,246,248,.97);color:#1d1d1f}.A.dark{background:rgba(40,40,44,.97);color:#f2f2f4}
+.A .hd{display:flex;align-items:center;gap:9px}.A .hd img{width:26px;height:26px}.A .t{font-weight:600;font-size:15px;flex:1}
+.sw{width:38px;height:22px;border-radius:11px;background:#19c39a;position:relative}.sw:after{content:"";position:absolute;right:2px;top:2px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.A .st{margin-top:10px;display:flex;align-items:center;gap:7px;font-weight:500}.dot{width:8px;height:8px;border-radius:50%;background:#19c39a;box-shadow:0 0 6px #19c39a}
+.A .card{margin-top:10px;border-radius:10px;padding:10px 12px}.A.light .card{background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.08)}.A.dark .card{background:rgba(255,255,255,.06)}
+.row{display:flex;align-items:center;justify-content:space-between;padding:6px 0}.row+.row{border-top:.5px solid rgba(128,128,128,.25)}
+.lbl{display:flex;align-items:center;gap:8px}.ic{width:18px;text-align:center;opacity:.75}
+.pop{font-size:12px;padding:3px 8px;border-radius:6px}.A.light .pop{background:#ececef}.A.dark .pop{background:rgba(255,255,255,.1)}
+.info{width:15px;height:15px;border-radius:50%;border:1px solid currentColor;font:600 10px system-ui;display:inline-flex;align-items:center;justify-content:center;opacity:.45;margin-left:4px}
+.mini{font-size:11px;opacity:.6}
+.meter{height:6px;border-radius:3px;background:rgba(128,128,128,.22);overflow:hidden;flex:1;margin-left:12px}.meter i{display:block;height:100%;background:#19c39a;border-radius:3px}
+.foot{display:flex;justify-content:space-between;margin-top:10px;font-size:12px;opacity:.7}
+/* B always dark */
+.B{width:300px;border-radius:16px;padding:16px;background:radial-gradient(circle at 50% 0%,#2a3035,#15181b 70%);color:#e9eef0;box-shadow:0 12px 30px rgba(0,0,0,.4);font-size:13px;border:1px solid #2c3236}
+.B .hd{display:flex;align-items:center;gap:10px}.B .hd img{width:30px}.B .t{flex:1;font-weight:600;font-size:16px;letter-spacing:.2px}
+.B .big{margin:14px 0 6px;height:54px;border-radius:12px;background:#0e1113;border:1px solid #23292d;display:flex;align-items:center;justify-content:center}
+.B .st{display:flex;justify-content:center;gap:6px;color:#33e6b0;font-weight:500;text-shadow:0 0 8px rgba(51,230,176,.5)}
+.B .card{margin-top:12px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid #23292d;padding:4px 12px}
+.B .pop{background:#22282c;color:#cfe}.B .meter{background:#22282c}.B .meter i{background:linear-gradient(90deg,#16a383,#45f2c2);box-shadow:0 0 8px #33e6b0}
+/* C living machine */
+.C{width:300px;border-radius:12px;padding:16px;background:#0f141a;color:#d8dee6;font:13px Geist,sans-serif;box-shadow:0 12px 30px rgba(0,0,0,.4);border:1px solid #1e2833}
+.C .eb{font:11px Silkscreen;color:#7fe3c4;letter-spacing:1px}.C .hd{display:flex;align-items:center;gap:10px;margin-top:4px}.C .t{flex:1;font-weight:600;font-size:17px}
+.C .chip{font:500 10px 'Geist Mono';letter-spacing:1.2px;text-transform:uppercase;padding:3px 7px;border-radius:5px}
+.C .ok{background:rgba(64,220,170,.12);color:#5fe6bd}.C .card{margin-top:10px;border-radius:12px;background:#151c24;padding:6px 14px}
+.C .k{font:500 10px 'Geist Mono';letter-spacing:1.2px;text-transform:uppercase;color:#7d8a99}.C .v{font-weight:500}
+.C .meter{background:#1f2a35}.C .meter i{background:#5fe6bd}.C .foot{font-family:'Geist Mono';text-transform:uppercase;letter-spacing:1px;font-size:10px}
+</style></head><body>
+<div class="col"><div class="cap">1 · Native macOS + Solo green</div><div class="sub">Follows your light / dark setting</div>
+<div class="A light">
+ <div class="hd"><img src="icon.png"><span class="t">Solo</span><span class="sw"></span></div>
+ <div class="st"><span class="dot"></span>Listening · Wireless microphone</div>
+ <div class="mini" style="margin:3px 0 0 15px">F18 held 0.62 s for your last words</div>
+ <div class="card">
+  <div class="row"><span class="lbl"><span class="ic">🎙</span>Microphone</span><span class="pop">Wireless microphone ⌄</span></div>
+  <div class="row"><span class="lbl"><span class="ic">◉</span>Only my voice<span class="info">i</span></span><span class="pop">Speaker gate ⌄</span></div>
+  <div class="row"><span class="lbl"><span class="ic">≋</span>Background noise</span><span class="pop">Off ⌄</span></div>
+ </div>
+ <div class="card">
+  <div class="row"><span>Mic in</span><span class="meter"><i style="width:68%"></i></span></div>
+  <div class="row"><span>To Raycast</span><span class="meter"><i style="width:60%"></i></span></div>
+  <div class="row mini"><span>Voice match 0.62 · you</span><span>gate open</span></div>
+ </div>
+ <div class="foot"><span>⚙︎ Settings…</span><span>Quit</span></div>
+</div>
+<div class="A dark">
+ <div class="hd"><img src="icon.png"><span class="t">Solo</span><span class="sw"></span></div>
+ <div class="st"><span class="dot"></span>Listening · Wireless microphone</div>
+ <div class="mini" style="margin:3px 0 0 15px">F18 held 0.62 s for your last words</div>
+ <div class="card">
+  <div class="row"><span class="lbl"><span class="ic">🎙</span>Microphone</span><span class="pop">Wireless microphone ⌄</span></div>
+  <div class="row"><span class="lbl"><span class="ic">◉</span>Only my voice<span class="info">i</span></span><span class="pop">Speaker gate ⌄</span></div>
+  <div class="row"><span class="lbl"><span class="ic">≋</span>Background noise</span><span class="pop">Off ⌄</span></div>
+ </div>
+ <div class="card">
+  <div class="row"><span>Mic in</span><span class="meter"><i style="width:68%"></i></span></div>
+  <div class="row"><span>To Raycast</span><span class="meter"><i style="width:60%"></i></span></div>
+  <div class="row mini"><span>Voice match 0.62 · you</span><span>gate open</span></div>
+ </div>
+ <div class="foot"><span>⚙︎ Settings…</span><span>Quit</span></div>
+</div></div>
+
+<div class="col"><div class="cap">2 · Always dark, like the icon</div><div class="sub">Same look in light and dark mode</div>
+<div class="B">
+ <div class="hd"><img src="icon.png"><span class="t">Solo</span><span class="sw"></span></div>
+ <div class="big"><svg width="220" height="40" viewBox="0 0 220 40"><path d="M0 26 Q30 22 55 26 T110 26 T165 26 T220 26" stroke="#3a4247" stroke-width="2" fill="none"/><path d="M0 20 C25 20 30 4 50 4 S70 36 90 36 S110 6 130 6 S150 30 170 30 S195 20 220 20" stroke="#45f2c2" stroke-width="3" fill="none" style="filter:drop-shadow(0 0 5px #33e6b0)"/></svg></div>
+ <div class="st">● Listening · Wireless microphone</div>
+ <div class="mini" style="text-align:center;margin-top:3px">F18 held 0.62 s for your last words</div>
+ <div class="card">
+  <div class="row"><span>Microphone</span><span class="pop">Wireless microphone ⌄</span></div>
+  <div class="row"><span>Only my voice<span class="info">i</span></span><span class="pop">Speaker gate ⌄</span></div>
+  <div class="row"><span>Background noise</span><span class="pop">Off ⌄</span></div>
+ </div>
+ <div class="card">
+  <div class="row"><span>Mic in</span><span class="meter"><i style="width:68%"></i></span></div>
+  <div class="row mini"><span>Voice match 0.62 · you</span><span>gate open</span></div>
+ </div>
+ <div class="foot"><span>⚙︎ Settings…</span><span>Quit</span></div>
+</div></div>
+
+<div class="col"><div class="cap">3 · Living Machine style</div><div class="sub">Your design language: dark slate, colour only for meaning</div>
+<div class="C">
+ <div class="eb">SOLO</div>
+ <div class="hd"><span class="t">Only your voice</span><span class="sw"></span></div>
+ <div style="display:flex;gap:6px;margin-top:10px"><span class="chip ok">● Listening</span><span class="chip" style="background:#1f2a35;color:#9fb0c2">F18 held 0.62 s</span></div>
+ <div class="card">
+  <div class="row"><span class="k">Mic</span><span class="v">Wireless microphone ⌄</span></div>
+  <div class="row"><span class="k">Mode</span><span class="v">Speaker gate ⌄</span></div>
+  <div class="row"><span class="k">Noise</span><span class="v">Off ⌄</span></div>
+ </div>
+ <div class="card">
+  <div class="row"><span class="k">In</span><span class="meter"><i style="width:68%"></i></span></div>
+  <div class="row"><span class="k">Out</span><span class="meter"><i style="width:60%"></i></span></div>
+  <div class="row"><span class="k">Match</span><span class="v" style="color:#5fe6bd">0.62 · you · open</span></div>
+ </div>
+ <div class="foot"><span>Settings</span><span>Quit</span></div>
+</div></div>
+</body></html>
