@@ -26,7 +26,7 @@ Triage at the next milestone. Not in the build queue unless Caleb says "now".
   if it shows the Speaker gate falling behind.
 - **Rebrand and UI polish** (Caleb, 15 Dec 2026): a more distinctive name, an app icon carried over
   from the menu bar waveform circle he likes, and a polish of the menu bar panel and Settings, which
-  he finds functional but too wordy and dated ("ripped out of Windows 2000"). **Name chosen: Solo**
+  he finds functional but too wordy and dated ("ripped out of Windows 2000"). **Name chosen: Solo**; full title **"Solo - Voice Isolation Utility"** (Caleb, 15 Dec 2026; where it shows to be confirmed: suggested About window, Settings header and GitHub description, with "Solo" alone in the menu bar, Dock and Finder)
   (Caleb, 15 Dec 2026; check for clashes with existing Mac apps before committing). Plan: its own
   session after 1.5.0 ships; mock-ups approved before building. Virtual mic renamed to **"Solo Microphone (Isolated)"**
   (Caleb, 15 Dec 2026): one driver reinstall with his password, then re-pick it in Raycast.
