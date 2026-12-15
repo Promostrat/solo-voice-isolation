@@ -1,26 +1,26 @@
 # Mac Voice Isolator (Promostrat fork): handover
 
-Last audited: v1.3.2 · 2026-12-15 · office testing session (Claude Opus 5.5, MacBook Pro)
+Last audited: v1.5.0 · 2026-12-15 · office testing session (Claude Opus 5.5, MacBook Pro)
 
 ## Start here
 - **What this is:** Caleb's fork of `ilirhushi/mac-voice-isolator`, a menu bar app plus CoreAudio virtual mic that
   removes other voices (VoxLock, trained on your voice) and noise (DPDFNet) locally. Purpose here: clean input for
   Raycast Dictation in a shared office, so colleagues aren't transcribed during his pauses.
-- **State right now (15 Dec):** v1.3.2 installed on the MacBook Pro and in daily dictation use with Raycast. Caleb
-  set the Hollyland to gain 5, mono, NC off and retrained (speech now −25 dBFS, was −45; recognises him "fair",
-  median 0.67, threshold 0.43). His verdict: "a huge boost"; leaks only when a colleague talks loudly right next to him.
-- **Colleague test (15 Dec, results in this session's scratchpad, recordings to be deleted):** at desk distance the
-  current voice check already rejects colleagues (1 of 276 windows over threshold; colleagues reach his mic ~10 dB
-  quieter). A colleague cohort ("more like you than them") helped only a little, so not built. What still leaks is
-  the first ~0.5 s of each burst, passed on level alone.
-- **The next step:** ask Caleb (1) whether to build **F18 handling** as 1.4.0: the app intercepts F18 while running
-  (event tap; needs Accessibility), passes it straight through to start Raycast dictation, and on stop holds it until
-  all audio up to the press has reached Raycast (cap ~2 s), fixing lost dictation tails; when the app isn't running F18
-  goes straight to Raycast; confirm Raycast's shortcut is plain F18. (2) whether to make the **first 0.5 s stricter by
-  level** (test it offline on the colleague recordings first), and (3) whether to record a colleague talking loudly
-  right beside him (the case that actually leaks).
-- **Waiting on Caleb:** open the panel once on 1.3.2 and say whether the top/bottom bands are gone (the log's one-off
-  "panel dump" line describes the window if not); report the time of any silent dictation.
+- **State right now (15 Dec, evening):** v1.5.0 installed on the MacBook Pro and in daily use with Raycast (F18).
+  Hollyland gain 5, mono, NC off; his training: speech −25 dBFS, "fair", median 0.67, threshold 0.43.
+  - **Other voices to reject:** two colleagues imported from the 15 Dec recordings on his mic (labels are his, stored
+    only in the app's local data; never put names in repo files). The nearby colleague is in use (fair, likeness to
+    him 0.38); the desk colleague's recording rated poor and is NOT used (desk distance never leaked in tests).
+  - **F18 tail-saver:** holds the stop press ~0.63 s until his last words reach Raycast; decided by Raycast's on-screen
+    dictation indicator (layer 101, ~120x36 pt) because Raycast reads the mic continuously. Enter is not held (his call).
+  - **Gate settings (evidence in this session's experiments):** onset level 9 dB; veto margin −0.05; confirmation lapses
+    after 2 vetoed windows; first match 0.30 with colleagues, no hold.
+- **The next step (agreed with Caleb):** with no session or agent in the folder on either Mac, rename the GitHub repo to
+  `solo-voice-isolation` and the folder to match (`docs/ideas.md` has the steps and what must NOT change: upstream
+  attribution, bundle ID, Application Support folder, driver UID), then a fresh session builds the **Solo rebrand**
+  from the decisions in `docs/ideas.md` (name, title "Solo - Voice Isolation Utility", mic "Solo Microphone (Isolated)",
+  icon 1C, simplified menu bar icon, native panel style with his three notes).
+- **Waiting on Caleb:** optional re-record of the desk colleague (talking the whole time) if he wants them used.
 
 ## The brief (current)
 - Goal: adopt the app as a locally managed fork and validate "Only my voice" for Raycast dictation. Adoption and
@@ -33,23 +33,18 @@ Last audited: v1.3.2 · 2026-12-15 · office testing session (Claude Opus 5.5, M
 - Quality bar: colleagues suppressed in long pauses without clipping the start or end of his words.
 
 ### Changes to the brief
-- 2026-12-10 **Hide the virtual mic when the app isn't running** (Caleb: "if the app's not open, nothing can be listening
-  to it"). Quitting the app left Voice Isolator Microphone visible, so apps kept reading silence from it. Needs a
-  driver change (first one; upstream-compat cost accepted for this) and a driver reinstall. Next priority, next week.
-- 2026-12-10 **Busy-Mac step-down** parked in `docs/ideas.md`; build only if a report shows the gate falling behind.
-- 2026-12-10 **Cheaper gate approaches instead of always-on separation** (Caleb: "we'll just go with the cheaper
-  approaches", after the Neural Engine route proved unworkable). Open to a rebuild or other models on evidence.
-- 2026-12-10 **Replay report in the app** (Caleb's design: rolling 2 min of dictation, button at 2:00, raw audio on
-  disk under a disguised name, WAV saved with the report, Parakeet word counts and speaker recognition).
-- 2026-12-10 **Icon always the plain waveform circle, red only on a problem** (Caleb).
-- 2026-12-10 **Voice training per mic; red icon; diagnostics export; review logs after real use** (Caleb). Mic fallback
-  is fine on its own; only an untrained mic with "Only my voice" on is a problem.
-- 2026-12-10 **Models unload after 1 h unused** (was: kept for the app's life). Caleb chose it.
-- 2026-12-10 **Fix dropouts with priority plus a bigger buffer; then build the replay bench** (Caleb's answers).
-- 2026-12-10 **Menu bar icon must match other icons' size** (Caleb: "bothers me a great deal").
+- 2026-12-10 (all built by 1.3.0): hide the virtual mic when the app isn't running (driver change accepted); cheaper
+  gates instead of always-on separation; replay report (his design); plain icon, red only on a problem; per-mic
+  training; models unload after 1 h; menu bar icon sized like others. Busy-Mac step-down parked in `docs/ideas.md`.
+- 2026-12-15 (Caleb): mic wakes while the panel/Settings is open; load resilience with fail-open (raw mic, never
+  silence); F18 tail-saver (Enter not held); colleague voices to reject; continual learning tested and not built;
+  Solo rebrand and repo rename `solo-voice-isolation` (decisions in `docs/ideas.md`, after 1.5.0, fresh session).
 
 ## Roadmap
 ### Built
+- Other voices to reject (train or import), onset 9 dB, first-match and confirmation-lapse rules, gate-level
+  tests (v1.5.0)
+- F18 tail-saver: holds the stop until his words are delivered, Raycast indicator detection, panel caption (v1.4.0–1.4.2)
 - Load resilience: output cushion one chunk + 120 ms (ends the steady output dropouts), real-time processing and
   feeder threads, raw mic stands in when processing is late (logged), bounded catch-up; reliable mic wake when Raycast
   starts (virtual mic running flag + 0.5 s backstop); panel fits content; blue bypass line when off (v1.3.2)
@@ -67,7 +62,7 @@ Last audited: v1.3.2 · 2026-12-15 · office testing session (Claude Opus 5.5, M
 ### Blocked
 - Real-voice validation — needs Caleb's enrolment and office use — since 2026-12-10
 ### Still to build
-1. **Next:** F18 handling (see Start here), then the stricter first 0.5 s, then a labelled test recording ("Check my setup", docs/ideas.md) if the readout and report stay ambiguous.
+1. **Next:** the repo/folder rename, then the Solo rebrand in a fresh session (docs/ideas.md) ("Check my setup", docs/ideas.md) if the readout and report stay ambiguous.
 2. Reconsider the default mode: the Speaker gate is unproven on his real voice (first report: voice match unreliable).
 3. At the log review: remove the worker-thread raise for the voice-filter path (the gates now run single-threaded on a
    real-time thread, so it only matters there).
@@ -107,8 +102,10 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
   relies on macOS's list of reading apps, triggered by the virtual mic's running flag and a 0.5 s backstop (1.3.2).
 - Under sustained overload (67–100% of a core) the kernel can demote the real-time processing thread; the log says
   "DEMOTED" and the raw mic covers audio meanwhile.
-- With the gate's 300 ms look-ahead plus 80 ms chunks and the cushion, audio reaches Raycast ~0.5 s behind his voice;
-  stopping Raycast straight after the last word loses that tail (F18 handling would fix it).
+- Audio reaches Raycast ~0.5 s behind his voice; the F18 tail-saver covers stops by F18, not by Enter.
+- A colleague replying straight after him gets ~1 s through in every version (1 s match window, 300 ms look-ahead,
+  400 ms hold); shortening those would cost first words. Chewing while dictating makes the voice match doubt him.
+- The driver's listener count is unreliable both ways; the app uses macOS's reader list plus the running flag.
 - Five lines in the live diagnostics log at 15 Dec 11:00:21–11:00:30 came from a builder's bench, not the app.
 - Neural Engine/CoreML route tested 10 Dec: VoxLock runs ~6x slower and outputs NaN; not viable without re-exporting
   the model (days, high risk).
@@ -126,6 +123,9 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 - If Voice Isolator Microphone becomes the system default input, pick the Hollyland explicitly in the app.
 
 ## Recent sessions
+- 2026-12-15 (afternoon, 1.4.0 → 1.5.0): F18 tail-saver (three live iterations to find a reliable dictation signal);
+  colleague cohort with four offline experiments on his real audio (onset, continual learning: not worth it, first
+  match, overlap, turn-taking); two adversarial reviews with fix rounds; installed with both colleagues imported.
 - 2026-12-15 (office, v1.3.1 → 1.3.2): gain and retraining; colleague cohort test (not worth building); mic wakes with
   the panel (1.3.1); load resilience with two adversarial reviews (1 Critical fixed); silent-dictation bug found by a
   reader log and fixed in two steps; 1.3.2 installed and checked live (wake in 0.15 s, 0 dropouts).
@@ -140,6 +140,5 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
   and end-to-end tests with synthetic voices. Left: Caleb's enrolment and Raycast test, replay bench, Mac mini.
 
 ## Open questions
-- For Caleb: build F18 handling (1.4.0)? Raycast shortcut plain F18? Stricter first 0.5 s by level? Record a colleague
-  talking loudly beside him? (Suggested: yes, confirm, test offline first, yes.)
-- For Caleb: keep the mic open while the app runs (no start clipping, orange mic dot always on)? Default: no, as upstream.
+- For Caleb: re-record the desk colleague? Repo rename to `solo-voice-isolation` (agreed; do it when nothing runs).
+- For Caleb: keep the mic open while the app runs (no start clipping, orange dot always on)? Default: no.
