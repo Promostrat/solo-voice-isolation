@@ -30,11 +30,13 @@ struct OtherVoicesPart: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(micName.isEmpty ? "Other voices to reject" : "Other voices to reject on \(micName)").bold()
-            Text("Train colleagues who talk near you. A voice that sounds closer to one of them than to you "
-                 + "is kept out; once you're talking, your own words come first. Each recording stays on this Mac; delete it any time.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 4) {
+                SettingsLabel(micName.isEmpty ? "Other voices to reject" : "Other voices to reject on \(micName)",
+                              "person.2.slash").bold()
+                InfoButton(text: "Train colleagues who talk near you. A voice that sounds closer to one of them than to you "
+                           + "is kept out; once you're talking, your own words come first. Each recording stays on this Mac; delete it any time.",
+                           topic: "other voices to reject")
+            }
             if let problem {
                 Text(problem)
                     .font(.caption).foregroundStyle(.red)
@@ -114,7 +116,7 @@ struct OtherVoiceRowView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(String(format: "Recognises them: %@ (%.2f typical, %.2f low)", p.quality.rawValue, p.matchMedian, p.matchLow))
                     .font(.caption)
-                    .foregroundStyle(p.quality == .poor ? Color.red : (p.quality == .fair ? Color.orange : Color.green))
+                    .foregroundStyle(p.quality == .poor ? Color.red : (p.quality == .fair ? Color.orange : SoloStyle.green))
                 Text(useLine)
                     .font(.caption).foregroundStyle(row.use == .usable || row.use == nil ? Color.secondary : Color.red)
                     .fixedSize(horizontal: false, vertical: true)

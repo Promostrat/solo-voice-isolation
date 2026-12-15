@@ -10,6 +10,10 @@ struct VoiceIsolatorApp: App {
     @StateObject private var menuBar: MenuBarIconModel
 
     init() {
+        // Off-screen renders of the panel, Settings and training window (Solo rebrand): draws
+        // them to PNG files and exits, before the driver ping, the controller or any audio,
+        // window or menu bar item (UIRender.swift).
+        if let code = UIRender.runIfAsked(CommandLine.arguments) { exit(code) }
         // Command-line import of an other voice (1.5.0): runs instead of the app and exits,
         // before the driver ping, any audio, window or menu bar item.
         if let code = OtherVoiceImport.runIfAsked(CommandLine.arguments) { exit(code) }
@@ -22,8 +26,7 @@ struct VoiceIsolatorApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuView()
-                .environmentObject(controller)
+            MenuView(c: controller)
                 // The mic opens while the panel shows, so its meters work (15 Dec 2026).
                 .background(WindowVisibilityReader { [controller] visible in
                     controller.previewWindow(.panel, visible: visible)
@@ -50,7 +53,7 @@ enum EnrollmentWindow {
     static func show(controller: AppController, otherVoice: Bool = false) {
         if otherVoice { controller.prepareOtherVoiceTraining() } else { controller.prepareOwnerTraining() }
         if window == nil {
-            let host = NSHostingController(rootView: EnrollmentView().environmentObject(controller))
+            let host = NSHostingController(rootView: EnrollmentView(c: controller))
             let w = NSWindow(contentViewController: host)
             w.title = "Train Your Voice"
             w.styleMask = [.titled, .closable]
@@ -80,13 +83,12 @@ enum SettingsWindow {
         if window == nil {
             // The mic opens while Settings shows, so the panel's meters and readout work
             // while he adjusts his mic (15 Dec 2026); closing Settings releases it.
-            let host = NSHostingController(rootView: SettingsView()
-                .environmentObject(controller)
+            let host = NSHostingController(rootView: SettingsView(c: controller)
                 .background(WindowVisibilityReader { [controller] visible in
                     controller.previewWindow(.settings, visible: visible)
                 }))
             let w = NSWindow(contentViewController: host)
-            w.title = "Mac Voice Isolator Settings"
+            w.title = SoloText.settingsTitle
             w.styleMask = [.titled, .closable]
             w.isReleasedWhenClosed = false
             w.center()
@@ -99,108 +101,222 @@ enum SettingsWindow {
 
 // MARK: - Menu bar panel
 
-struct MenuView: View {
-    @EnvironmentObject var c: AppController
+/// The menu bar panel (Solo look, Caleb 15 Dec 2026): header with the app icon, name and the
+/// on/off switch; the status line; a card of settings rows with icons; a card of meters; a cog
+/// for Settings and Quit. Explanations sit behind "i" buttons; warnings and problems stay
+/// inline and loud.
+struct MenuView<M: SoloModel>: View {
+    @ObservedObject var c: M
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Mac Voice Isolator").font(.headline)
-                Spacer()
-                Toggle("", isOn: $c.isEnabled)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .help("Turn processing on or off. When off, your mic passes through unchanged.")
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            header
 
             VStack(alignment: .leading, spacing: 3) {
                 status
                 // F18 tail-saver and busy-Mac captions (Caleb, 15 Dec 2026, 1.4.1).
                 PanelStatusCaptions(f18: c.dictationKeyState.panelCaption(lastHold: c.lastF18Hold),
                                     busy: c.recentlyUnfiltered && c.warningText == nil)
+                    .padding(.leading, captionInset)
             }
 
-            Divider()
-
-            Picker("Microphone", selection: $c.selectedInputUID) {
-                Text("System default").tag("")
-                ForEach(c.inputs) { d in
-                    Text(d.name).tag(d.uid)
-                }
-            }
-            .pickerStyle(.menu)
-
-            Toggle("Remove background noise", isOn: $c.removeNoise)
-                .disabled(!c.isEnabled)
-
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle("Only my voice", isOn: $c.onlyMyVoice)
-                    .disabled(!c.isEnabled || !c.hasAnyVoiceSample)
-                // How it keeps others out; one plain caption for the chosen way.
-                Picker("How", selection: $c.isolationMode) {
-                    ForEach(IsolationMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-                .pickerStyle(.menu)
-                .controlSize(.small)
-                .disabled(!c.isEnabled || !c.onlyMyVoice)
-                .help("How \"Only my voice\" keeps other people out.")
-                Text(c.isolationMode.caption)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(c.hasVoiceSample
-                     ? "Mutes other people talking near you. Trained on \(c.activeInputName)."
-                     : (c.hasAnyVoiceSample
-                        ? "Not trained on \(c.activeInputName) yet. Each mic needs its own training."
-                        : "Train your voice first so the app knows who to keep."))
-                    .font(.caption)
-                    .foregroundStyle(c.hasAnyVoiceSample && !c.hasVoiceSample ? .red : .secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button(c.hasVoiceSample ? "Retrain my voice on this mic..." : "Train my voice on this mic...") {
-                    EnrollmentWindow.show(controller: c)
-                }
-                .buttonStyle(.link)
+            SoloCard {
+                microphoneRow
+                SoloRowDivider()
+                onlyMyVoiceRows
+                SoloRowDivider()
+                noiseRow
             }
 
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                MicLevelRow(label: "Mic in", level: c.inputLevel, peakHold: c.inputPeakHold, clipped: c.inputClipped)
-                LevelRow(label: "Clean out", level: c.outputLevel, trailing: MicLevelRow.clippedWidth)
+            SoloCard {
+                MicLevelRow(label: "Mic in", level: c.inputLevel, peakHold: c.inputPeakHold, clipped: c.inputClipped,
+                            labelFont: .body, labelWidth: Self.meterLabelWidth)
+                    .padding(.vertical, 7)
+                SoloRowDivider(inset: 0)
+                LevelRow(label: "Clean out", level: c.outputLevel, trailing: MicLevelRow.clippedWidth,
+                         labelFont: .body, labelWidth: Self.meterLabelWidth)
+                    .padding(.vertical, 7)
                 if let readout = c.voiceMatchReadout {
-                    Text(readout)
-                        .font(.caption).monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel(readout.replacingOccurrences(of: "·", with: ","))
+                    SoloRowDivider(inset: 0)
+                    readoutRow(readout)
+                        .padding(.vertical, 6)
                 }
             }
 
-            Divider()
-
-            Text("In Zoom, Meet, Teams or Discord, pick **Voice Isolator Microphone** as your mic.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack {
-                Button {
-                    SettingsWindow.show(controller: c)
-                } label: {
-                    Label("Settings...", systemImage: "gearshape")
-                }
-                Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
-            }
+            footer
         }
         .padding(14)
-        .frame(width: 320)
+        .frame(width: SoloStyle.panelWidth)
+        .tint(SoloStyle.green)
         // Report the content's real height so the menu bar window grows and
         // shrinks with it (upstream's fix); otherwise a taller earlier state
         // leaves empty strips above and below the panel.
         .fixedSize(horizontal: false, vertical: true)
     }
+
+    /// Captions under the status line start where its text does: after the icon of a problem
+    /// line, after the dot of a calm one.
+    static var statusTextInset: CGFloat { 22 }
+    static var dotInset: CGFloat { 15 }
+    private var showsDot: Bool {
+        c.driverInstalled && c.micAllowed && c.errorText == nil && c.isEnabled && c.warningText == nil
+    }
+    private var captionInset: CGFloat { showsDot ? Self.dotInset : Self.statusTextInset }
+    static var meterLabelWidth: CGFloat { 74 }
+
+    private var header: some View {
+        HStack(spacing: 9) {
+            SoloAppIcon(size: 26)
+            Text(SoloText.appName).font(.system(size: 15, weight: .semibold))
+            Spacer()
+            Toggle("", isOn: $c.isEnabled)
+                .toggleStyle(SoloSwitchStyle(large: true, showsLabel: false))
+                .labelsHidden()
+                .fixedSize()
+                .help("Turn processing on or off. When off, your mic passes through unchanged.")
+                .accessibilityLabel("\(SoloText.appName) on")
+        }
+    }
+
+    // MARK: Rows
+
+    private var microphoneRow: some View {
+        HStack(spacing: 8) {
+            SoloRowIcon(systemName: "mic")
+            Text("Microphone").lineLimit(1).layoutPriority(1)
+            Spacer(minLength: 6)
+            SoloMenuPicker(title: "Microphone", selection: $c.selectedInputUID,
+                           current: SoloText.shortName(selectedMicName)) {
+                Text("System default").tag("")
+                ForEach(c.inputs) { d in
+                    Text(d.name).tag(d.uid)
+                }
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    /// The chosen mic's name as the menu shows it ("System default" when none is chosen).
+    private var selectedMicName: String {
+        c.selectedInputUID.isEmpty ? "System default"
+            : (c.inputs.first { $0.uid == c.selectedInputUID }?.name ?? c.activeInputName)
+    }
+
+    private var onlyMyVoiceRows: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                SoloRowIcon(systemName: "scope")
+                Text("Only my voice").lineLimit(1).layoutPriority(1)
+                InfoButton(text: onlyMyVoiceInfo, topic: "Only my voice")
+                Spacer(minLength: 6)
+                Toggle("Only my voice", isOn: $c.onlyMyVoice)
+                    .toggleStyle(SoloSwitchStyle(showsLabel: false))
+                    .fixedSize()
+                    .labelsHidden()
+                    .disabled(!c.isEnabled || !c.hasAnyVoiceSample)
+            }
+            // How it keeps others out, and the training link: one line when they fit.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    modePicker
+                    Spacer(minLength: 6)
+                    trainLink
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    modePicker
+                    trainLink
+                }
+            }
+            .padding(.leading, SoloStyle.rowTextInset)
+            // Problems stay in sight: no training for this mic, or none at all.
+            if c.hasAnyVoiceSample && !c.hasVoiceSample {
+                Text("Not trained on \(c.activeInputName) yet. Each mic needs its own training.")
+                    .font(.caption).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, SoloStyle.rowTextInset)
+            } else if !c.hasAnyVoiceSample {
+                Text("Train your voice first so \(SoloText.appName) knows who to keep.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, SoloStyle.rowTextInset)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var modePicker: some View {
+        SoloMenuPicker(title: "How Only my voice works", selection: $c.isolationMode, current: c.isolationMode.title) {
+            ForEach(IsolationMode.allCases) { mode in
+                Text(mode.title).tag(mode)
+            }
+        }
+        .disabled(!c.isEnabled || !c.onlyMyVoice)
+        .help("How \"Only my voice\" keeps other people out.")
+    }
+
+    private var trainLink: some View {
+        Button(c.hasVoiceSample ? "Retrain my voice..." : "Train my voice...") {
+            c.showTraining(otherVoice: false)
+        }
+        .buttonStyle(.link)
+        .font(.callout)
+        .fixedSize()
+        .help(c.hasVoiceSample ? "Retrain your voice on this mic" : "Train your voice on this mic")
+    }
+
+    private var onlyMyVoiceInfo: String {
+        let trained = c.hasVoiceSample
+            ? "Mutes other people talking near you. Trained on \(c.activeInputName)."
+            : "Mutes other people talking near you, once your voice is trained on this mic. Each mic needs its own training."
+        return trained + "\n\n" + c.isolationMode.title + ": " + c.isolationMode.caption
+    }
+
+    private var noiseRow: some View {
+        HStack(spacing: 8) {
+            SoloRowIcon(systemName: "water.waves")
+            Text("Remove background noise")
+            Spacer(minLength: 6)
+            Toggle("Remove background noise", isOn: $c.removeNoise)
+                .toggleStyle(SoloSwitchStyle(showsLabel: false))
+                .fixedSize()
+                .labelsHidden()
+                .disabled(!c.isEnabled)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func readoutRow(_ readout: String) -> some View {
+        let parts = SoloText.readoutParts(readout)
+        return HStack {
+            Text(parts.left)
+            Spacer(minLength: 6)
+            if let right = parts.right { Text(right) }
+        }
+        .font(.caption).monospacedDigit()
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(readout.replacingOccurrences(of: "·", with: ","))
+    }
+
+    private var footer: some View {
+        HStack {
+            Button { c.showSettings() } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17))
+            }
+            .buttonStyle(.borderless)
+            .help("Settings")
+            .accessibilityLabel("Settings")
+            Spacer()
+            Button("Quit") { NSApp.terminate(nil) }
+                .buttonStyle(.borderless)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 2)
+    }
+
+    // MARK: Status
 
     @ViewBuilder
     private var status: some View {
@@ -213,6 +329,7 @@ struct MenuView: View {
                     .foregroundStyle(.orange).font(.callout)
                 Button("Open Privacy Settings") { c.openMicPrivacySettings() }
                     .buttonStyle(.link)
+                    .padding(.leading, Self.statusTextInset)
             }
         } else if let error = c.errorText {
             Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -228,95 +345,153 @@ struct MenuView: View {
                 .foregroundStyle(.red).font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
         } else if c.isPreviewing {
-            VStack(alignment: .leading, spacing: 2) {
-                Label("Mic on to show levels (closes with this panel)", systemImage: "waveform")
-                    .foregroundStyle(.secondary).font(.callout)
-                Text("Not dictation: this audio isn't kept for the replay report.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            statusLine(dot: .secondary, "Mic on to show levels",
+                       info: "The mic is on only to show levels, and closes with this panel. "
+                           + "Not dictation: this audio isn't kept for the replay report.\n\n" + Self.micHint)
         } else if c.isIdle {
-            VStack(alignment: .leading, spacing: 2) {
-                Label("Ready on \(c.activeInputName). Mic is off.", systemImage: "moon.zzz.fill")
-                    .foregroundStyle(.secondary).font(.callout)
-                Text("Turns on when a call app uses Voice Isolator Microphone.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            statusLine(dot: Color.secondary.opacity(0.45), "Ready on \(c.activeInputName) · mic off",
+                       info: "The mic turns on when an app uses \u{201C}\(SoloText.micName)\u{201D}.\n\n" + Self.micHint)
         } else {
-            Label("Listening to \(c.activeInputName)", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green).font(.callout)
+            statusLine(dot: SoloStyle.green, "Listening · \(c.activeInputName)", info: Self.micHint)
+        }
+    }
+
+    /// Where the cleaned voice goes (was a caption under the meters before the rebrand).
+    static var micHint: String {
+        "In Raycast, Zoom, Meet, Teams or Discord, pick \u{201C}\(SoloText.micName)\u{201D} as your mic."
+    }
+
+    /// The calm states: a dot, one line, and an "i" for the rest.
+    private func statusLine(dot: Color, _ text: String, info: String?) -> some View {
+        HStack(spacing: 0) {
+            SoloDot(color: dot)
+                .frame(width: Self.dotInset, alignment: .leading)
+            Text(text)
+                .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
+                .truncationMode(.middle)
+            if let info {
+                InfoButton(text: info, topic: "this status").padding(.leading, 4)
+            }
         }
     }
 }
 
 // MARK: - Settings window
 
-struct SettingsView: View {
-    @EnvironmentObject var c: AppController
+/// A Settings row's label: symbol in the shared icon column, then the title.
+struct SettingsLabel: View {
+    let title: String
+    let systemImage: String
+    init(_ title: String, _ systemImage: String) {
+        self.title = title
+        self.systemImage = systemImage
+    }
+    var body: some View {
+        HStack(spacing: 8) {
+            SoloRowIcon(systemName: systemImage)
+            Text(title)
+        }
+    }
+}
+
+struct SettingsView<M: SoloModel>: View {
+    @ObservedObject var c: M
 
     var body: some View {
         Form {
-            Picker("Latency", selection: $c.chunkMs) {
-                Text("Lowest (20 ms, more CPU)").tag(20)
-                Text("Balanced (40 ms)").tag(40)
-                Text("Lowest CPU (80 ms)").tag(80)
-            }
-            HStack {
-                Slider(value: $c.outputGainDB, in: -12...12, step: 1) {
-                    Text("Output gain")
+            Section {
+                HStack(spacing: 12) {
+                    SoloAppIcon(size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(SoloText.fullTitle).font(.headline)
+                        Text(SoloText.versionLine(c.versionText))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("About \(SoloText.appName)") { c.showAbout() }
                 }
-                Text("\(Int(c.outputGainDB)) dB")
-                    .monospacedDigit()
-                    .frame(width: 44, alignment: .trailing)
+                .padding(.vertical, 2)
             }
-            LabeledContent("AI load") {
-                Text(c.isIdle ? "Idle" : String(format: "%.0f%% of real time", c.cpuLoad * 100))
-                    .foregroundStyle(c.cpuLoad > 0.8 ? .orange : .secondary)
+            Section("Audio") {
+                Picker(selection: $c.chunkMs) {
+                    Text("Lowest (20 ms, more CPU)").tag(20)
+                    Text("Balanced (40 ms)").tag(40)
+                    Text("Lowest CPU (80 ms)").tag(80)
+                } label: {
+                    SettingsLabel("Latency", "timer")
+                }
+                HStack {
+                    Slider(value: $c.outputGainDB, in: -12...12, step: 1) {
+                        SettingsLabel("Output gain", "speaker.wave.2")
+                    }
+                    Text("\(Int(c.outputGainDB)) dB")
+                        .monospacedDigit()
+                        .frame(width: 44, alignment: .trailing)
+                }
+                LabeledContent {
+                    Text(c.isIdle ? "Idle" : String(format: "%.0f%% of real time", c.cpuLoad * 100))
+                        .foregroundStyle(c.cpuLoad > 0.8 ? .orange : .secondary)
+                } label: {
+                    SettingsLabel("AI load", "cpu")
+                }
+                Toggle(isOn: $c.launchAtLogin) {
+                    SettingsLabel("Launch at login", "power")
+                }
             }
-            Toggle("Launch at login", isOn: $c.launchAtLogin)
             DictationKeySection(isOn: $c.holdF18, state: c.dictationKeyState,
                                 openAccessibilitySettings: c.openAccessibilitySettings)
-            VoiceTrainingSection()
-            ReplayReportSection()
-            Section("Diagnostics") {
-                Text("A local record of each dictation: start delay, CPU load, dropouts and problems. "
-                     + "The log holds no audio. Copy the recent part or save the full log to review how things went.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VoiceTrainingSection(c: c)
+            ReplaySection(c: c)
+            Section {
                 HStack {
-                    Button("Copy diagnostics") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(c.diagnosticsReport(fullLog: false), forType: .string)
-                    }
-                    .help("Copies the setup and the last 400 log lines.")
-                    Button("Save diagnostics...") { DiagnosticsExport.save(c.diagnosticsReport(fullLog: true), name: "diagnostics") }
+                    Button("Copy diagnostics") { c.copyDiagnostics() }
+                        .help("Copies the setup and the last 400 log lines.")
+                    Button("Save diagnostics...") { c.saveDiagnostics() }
                         .help("Saves the setup and the full log as a Markdown file.")
                 }
-            }
-            LabeledContent("Version") {
-                Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")
-                    .foregroundStyle(.secondary)
+            } header: {
+                SectionHeader("Diagnostics",
+                              info: "A local record of each dictation: start delay, CPU load, dropouts and problems. "
+                                  + "The log holds no audio. Copy the recent part or save the full log to review how things went.")
             }
         }
         .formStyle(.grouped)
+        .toggleStyle(SoloSwitchStyle())
+        .tint(SoloStyle.green)
         .frame(width: 420)
         .fixedSize(horizontal: false, vertical: true)
     }
 }
 
+/// A Settings section title with its "i".
+struct SectionHeader: View {
+    let title: String
+    let info: String?
+    init(_ title: String, info: String? = nil) {
+        self.title = title
+        self.info = info
+    }
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(title)
+            if let info { InfoButton(text: info, topic: title) }
+        }
+    }
+}
+
 /// Settings section for the replay report (Promostrat fork, Caleb 10 Dec 2026):
 /// how much dictation audio is collected, and the button that replays it.
-struct ReplayReportSection: View {
-    @EnvironmentObject var c: AppController
+struct ReplaySection<M: SoloModel>: View {
+    @ObservedObject var c: M
 
     var body: some View {
-        Section("Replay report") {
+        Section {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Dictation audio collected: \(Self.minutesSeconds(c.replayCollectedSeconds)) of 2:00"
+                Text("Dictation audio collected: \(ReplayReportSection.minutesSeconds(c.replayCollectedSeconds)) of 2:00"
                      + (c.replayMicName.isEmpty ? "" : " (\(c.replayMicName))"))
                     .monospacedDigit()
                 ProgressView(value: Double(c.replayCollectedSeconds), total: Double(RawCaptureStore.seconds))
-                    .tint(c.replayCollectedSeconds >= RawCaptureStore.seconds ? .green : nil)
             }
             if c.replayRunning {
                 VStack(alignment: .leading, spacing: 4) {
@@ -328,39 +503,37 @@ struct ReplayReportSection: View {
                     }
                 }
             } else {
-                Button("Create replay report...") {
-                    if let folder = ReplayReportPanel.chooseFolder() {
-                        c.startReplayReport(folder: folder)
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .disabled(!c.replayReady)
+                Button("Create replay report...") { c.chooseFolderAndStartReplayReport() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!c.replayReady)
             }
             if let message = c.replayMessage {
                 Text(message).font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(caption)
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            // Missing models change what the report holds: stays in sight.
+            if !c.replayMissingModels.isEmpty {
+                Text("Missing, so skipped in the report: " + c.replayMissingModels.joined(separator: ", ") + ".")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            SectionHeader("Replay report", info: info)
         }
         .onAppear { c.refreshReplayModelStatus() }
     }
 
-    private var caption: String {
-        var text = "Keeps the last 2 minutes of raw dictation audio on this Mac and replays it through "
+    private var info: String {
+        "Keeps the last 2 minutes of raw dictation audio on this Mac and replays it through "
             + "the app's processing with a few settings, then saves a report, your diagnostics and the "
             + "raw audio to a folder you choose. The audio includes colleagues' voices near you. "
             + "Extra models are optional (get them with scripts/fetch-replay-models.sh)."
-        if c.replayMissingModels.isEmpty {
-            text += " All optional models are installed."
-        } else {
-            text += " Missing, so skipped in the report: " + c.replayMissingModels.joined(separator: ", ") + "."
-        }
-        return text
+            + (c.replayMissingModels.isEmpty ? " All optional models are installed." : "")
     }
+}
 
+/// Shared by the replay section and the controller's report messages.
+enum ReplayReportSection {
     static func minutesSeconds(_ seconds: Int) -> String {
         String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
@@ -375,7 +548,7 @@ enum ReplayReportPanel {
         df.dateFormat = "yyyy-MM-dd HHmm"
         panel.title = "Save Replay Report"
         panel.message = "A folder with this name will hold report.md and raw-audio.wav."
-        panel.nameFieldStringValue = "Mac Voice Isolator replay report \(df.string(from: Date()))"
+        panel.nameFieldStringValue = "\(SoloText.appName) replay report \(df.string(from: Date()))"
         panel.canCreateDirectories = true
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK else { return nil }
@@ -390,7 +563,7 @@ enum DiagnosticsExport {
         let panel = NSSavePanel()
         let df = DateFormatter()
         df.dateFormat = "yyyy-MM-dd HHmm"
-        panel.nameFieldStringValue = "Mac Voice Isolator \(name) \(df.string(from: Date())).md"
+        panel.nameFieldStringValue = "\(SoloText.appName) \(name) \(df.string(from: Date())).md"
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -403,8 +576,8 @@ enum DiagnosticsExport {
 }
 
 /// Settings: each trained mic and how well its training recognises him.
-struct VoiceTrainingSection: View {
-    @EnvironmentObject var c: AppController
+struct VoiceTrainingSection<M: SoloModel>: View {
+    @ObservedObject var c: M
 
     var body: some View {
         Section("Voice training") {
@@ -414,8 +587,9 @@ struct VoiceTrainingSection: View {
             }
             ForEach(c.voiceSamples.sorted { $0.value.micName < $1.value.micName }, id: \.key) { uid, info in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(info.micName).bold()
+                    SettingsLabel(info.micName, "mic").bold()
                     VoiceCheckView(check: c.voiceChecks[uid])
+                        .padding(.leading, SoloStyle.rowTextInset)
                 }
             }
             // Other voices to reject on the mic in use (1.5.0).
@@ -431,15 +605,15 @@ struct VoiceTrainingSection: View {
                 problem: c.otherVoicesProblem,
                 rename: { c.renameOtherVoice($0, to: $1) },
                 delete: { c.deleteOtherVoice($0) },
-                train: { EnrollmentWindow.show(controller: c, otherVoice: true) })
+                train: { c.showTraining(otherVoice: true) })
         }
     }
 }
 
 // MARK: - Voice enrollment window
 
-struct EnrollmentView: View {
-    @EnvironmentObject var c: AppController
+struct EnrollmentView<M: SoloModel>: View {
+    @ObservedObject var c: M
 
     private let script = """
     Read this out loud in your normal voice, as if you were dictating or on a call. \
@@ -455,22 +629,25 @@ struct EnrollmentView: View {
     """
 
     var body: some View {
-        if c.enrollTarget == .otherVoice {
-            OtherVoiceEnrollmentContent(
-                micName: c.activeInputName, seconds: Int(AppController.enrollSeconds), label: $c.otherVoiceLabelDraft,
-                inputLevel: c.inputLevel, peakHold: c.inputPeakHold, clipped: c.inputClipped,
-                isRecording: c.isRecording, progress: c.recordProgress, message: c.enrollMessage,
-                atCap: c.activeOtherVoices.count >= OtherVoices.maxPerMic,
-                checking: c.isCheckingOtherVoice,
-                start: { c.startEnrollment() }, cancel: { c.cancelEnrollment() })
-        } else {
-            ownerBody
+        Group {
+            if c.enrollTarget == .otherVoice {
+                OtherVoiceEnrollmentContent(
+                    micName: c.activeInputName, seconds: Int(AppController.enrollSeconds), label: $c.otherVoiceLabelDraft,
+                    inputLevel: c.inputLevel, peakHold: c.inputPeakHold, clipped: c.inputClipped,
+                    isRecording: c.isRecording, progress: c.recordProgress, message: c.enrollMessage,
+                    atCap: c.activeOtherVoices.count >= OtherVoices.maxPerMic,
+                    checking: c.isCheckingOtherVoice,
+                    start: { c.startEnrollment() }, cancel: { c.cancelEnrollment() })
+            } else {
+                ownerBody
+            }
         }
+        .tint(SoloStyle.green)
     }
 
     private var ownerBody: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Teach Mac Voice Isolator your voice").font(.title2).bold()
+            Text("Teach \(SoloText.appName) your voice").font(.title2).bold()
             Text("It records \(Int(AppController.enrollSeconds)) seconds of you speaking. "
                  + "The sample stays on this Mac and is only used to tell your voice apart from others.")
                 .foregroundStyle(.secondary)
