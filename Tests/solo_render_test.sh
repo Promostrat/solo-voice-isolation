@@ -32,7 +32,7 @@ check "[[ -n '$render_line' && '$render_line' -lt '$ping_line' && '$render_line'
 # 2. Names he sees: no old app or mic name in the UI files' strings (comments are fine). The menu
 #    bar icon's line is left out: that view moves to its own file in the icon work (chunk 1).
 for f in VoiceIsolatorApp.swift MeterViews.swift OtherVoicesViews.swift DictationKeySection.swift; do
-  check "! grep -v '^[[:space:]]*//' '$V/$f' | grep -v 'systemSymbolName: state.name' | grep -qE '\"[^\"]*(Mac Voice Isolator|Voice Isolator Microphone)'" \
+  check "! grep -v '^[[:space:]]*//' '$V/$f' | grep -qE '\"[^\"]*(Mac Voice Isolator|Voice Isolator Microphone)'" \
     "$f still shows an old name"
 done
 check "grep -qF 'SoloText.settingsTitle' '$A'" "Settings window is titled from SoloText"

@@ -27,7 +27,7 @@ Triage at the next milestone. Not in the build queue unless Caleb says "now".
 - **Rebrand and UI polish** (Caleb, 15 Dec 2026): a more distinctive name, an app icon carried over
   from the menu bar waveform circle he likes, and a polish of the menu bar panel and Settings, which
   he finds functional but too wordy and dated ("ripped out of Windows 2000"). **Name chosen: Solo**; full title **"Solo - Voice Isolation Utility"** (Caleb, 15 Dec 2026: full title in the About window, Settings header and GitHub description; "Solo" alone in the menu bar, Dock and Finder). **GitHub repo to be renamed `solo-voice-isolation`** and the project folder to `solo-voice-isolation` (Caleb, 15 Dec 2026), after 1.5.0 is installed and before the Solo session, with no session or agent in the folder on either Mac; keep the upstream attribution and the app's internal identifiers (bundle ID, Application Support folder, driver UID) unchanged so permissions and voice training survive
-  (Caleb, 15 Dec 2026; check for clashes with existing Mac apps before committing). Plan: its own
+  (Caleb, 15 Dec 2026; check for clashes with existing Mac apps before committing). Clash check 15 Dec: no Mac App Store app named Solo; an open-source GitHub menu bar audio app brumm/Solo shares the name (different bundle ID, no conflict); **Caleb kept Solo** (15 Dec 2026). Plan: its own
   session after 1.5.0 ships; mock-ups approved before building. Virtual mic renamed to **"Solo Microphone (Isolated)"**
   (Caleb, 15 Dec 2026): one driver reinstall with his password, then re-pick it in Raycast.
   **App icon chosen: 1C** (Caleb, 15 Dec 2026, changed from 1A "more balanced"): dark graphite
@@ -45,3 +45,6 @@ Triage at the next milestone. Not in the build queue unless Caleb says "now".
   scope / crosshair, SF Symbol `scope`); the background-noise symbol is fine but far too small: make
   the row icons properly sized; replace the word "Settings…" with a bigger cog alone. **Build after
   1.5.0 is installed, in a fresh session** (Caleb, 15 Dec 2026).
+  **Render review rulings** (Caleb, 15 Dec 2026): menu bar icon = the wave in a circle; "Only my voice" stays ONE
+  row (no switch, no second line): its dropdown has an Off choice and "Retrain my voice…"; on a mic not yet trained
+  there is no dropdown, just "Train my voice"; Background noise stays an on/off switch; the rest of the renders OK.
