@@ -36,6 +36,15 @@ raycast_guard "$BIN" "Driver updated, app not replaced."
 osascript -e 'if application id "agency.prompt-digital.VoiceIsolator" is running then tell application id "agency.prompt-digital.VoiceIsolator" to quit' >/dev/null 2>&1 || true
 osascript -e 'quit app "Mac Voice Isolator"' >/dev/null 2>&1 || true
 osascript -e 'quit app "Voice Isolator"' >/dev/null 2>&1 || true
+# Make sure the old copy has really quit, so "Done" never leaves an old version running.
+for _ in {1..20}; do
+  pgrep -f '/(Mac Voice Isolator|Voice Isolator|Solo)\.app/Contents/MacOS/VoiceIsolator' >/dev/null || break
+  sleep 0.5
+done
+if pgrep -f '/(Mac Voice Isolator|Voice Isolator|Solo)\.app/Contents/MacOS/VoiceIsolator' >/dev/null; then
+  echo "The running app didn't quit within 10 s. Driver updated, app not replaced. Quit it from its menu, then run this again." >&2
+  exit 1
+fi
 rm -rf "/Applications/Voice Isolator.app"       # name used before v1.0
 rm -rf "/Applications/Mac Voice Isolator.app"   # name used before Solo
 rm -rf "/Applications/Solo.app"                 # only ever this app (checked at the top)
