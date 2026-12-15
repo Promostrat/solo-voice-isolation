@@ -34,6 +34,17 @@ jobs:
             -framework AudioToolbox -o /tmp/ring_test
           /tmp/ring_test
 
+      - name: Installer guard and launch-at-login tests
+        run: |
+          swiftc -parse-as-library App/Sources/VoiceIsolator/DictationKey.swift \
+            App/Sources/VoiceIsolator/RaycastHUDWatcher.swift Tests/raycast_dictating_test.swift \
+            -o /tmp/raycast_dictating_test
+          /tmp/raycast_dictating_test
+          swiftc -parse-as-library App/Sources/VoiceIsolator/LoginItemMove.swift \
+            Tests/login_item_move_test.swift -o /tmp/login_item_move_test
+          /tmp/login_item_move_test
+          bash Tests/raycast_guard_test.sh
+
       - name: Build driver and app
         run: scripts/build.sh
 
