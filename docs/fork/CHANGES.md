@@ -4,6 +4,41 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream; every change below is in the app or the scripts.
 
+## 1.4.2 (15 Dec 2026): "dictating" means Raycast's dictation indicator is up
+
+- **Live finding:** the hold worked ("F18 stop held 640 ms (audio delivered)" at 13:56:36), but
+  the check 1.5 s later ("F18 sent but the app kept listening") switched the feature off wrongly.
+  Raycast keeps reading the virtual mic for a minute or more around a dictation (it read through
+  two dictations and the gap between), so "an app reads the mic" can't tell dictating from not,
+  for the stop decision or for the check.
+- **Ground truth:** while Raycast dictates it shows one small on-screen window at window layer
+  101, 120 x 36 pt (10 x 10 for a moment as it appears); sampled live: up 13:58:34.237, gone
+  13:58:40.532 after F18; up 13:58:43.807, gone 13:58:50.098 after Enter.
+- **New rule:** a press is a stop only when that indicator is up (Raycast's window, matched by
+  the process id of `com.raycast.macos`, by owner name if no id is known; layer 101; under 80 pt
+  tall), by a poll under 0.5 s old. Otherwise it's a start: passed at once, mic warmed. For 1 s
+  after a passed start the next press counts as a stop (until the indicator appears). Unknown or
+  stale counts as a start: never held on doubt, so the worst case behaves like 1.3.2.
+  `RaycastHUDWatcher` polls the on-screen window list 10 times a second on a utility queue, only
+  while an app reads the virtual mic and the F18 tap is on; measured 0.25 ms per look, 0.3% of
+  one core. It reads owner, layer and size only, never titles (no Screen Recording permission).
+- **Check after a held stop:** the indicator must be gone 1.5 s after our F18. If a fresh poll
+  still shows it, the log says "F18 sent but Raycast's dictation indicator is still up" and F18
+  goes straight through for the rest of the app session; if it isn't known, nothing changes. The
+  1.4.1 "kept listening" check is gone.
+- **Safe if Raycast changes:** if the indicator has never been seen after 3 passed starts this
+  session, F18 isn't held; logged once ("Raycast's dictation indicator not found; F18 not held"),
+  Settings says so and the panel caption reads "F18: goes straight to Raycast (can't see
+  Raycast's dictation indicator)". Seeing the indicator later resumes holding by itself.
+- **Removed:** the background "is an app really reading?" check and the 1.4.1 cached listener
+  answer no longer decide anything for F18. Who reads the virtual mic still decides when the real
+  mic opens and when the indicator is watched.
+- Tests: `Tests/dictation_key_test.swift` (indicator matching on the live sizes, visible / absent
+  / stale / optimistic decisions, the check via the indicator including "not known", the
+  never-seen fallback and its recovery), `Tests/dictation_key_tap_test.swift` (the tap with the
+  new hooks: absent or unknown passes, never-seen passes and is said once, the check trips only on
+  a visible indicator).
+
 ## 1.4.1 (15 Dec 2026): F18 stop decided from macOS's answer; panel captions
 
 - **Bug (live, 13:41 on 15 Dec):** every F18 press passed through as a start, including stops

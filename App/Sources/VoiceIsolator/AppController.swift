@@ -152,8 +152,10 @@ final class AppController: ObservableObject {
     /// The mic is open ahead of dictation after an F18 start, for `MicDemand.prewarmSeconds`.
     private var prewarmOn = false
     private var prewarmWork: DispatchWorkItem?
-    /// The virtual mic and whether an app listens, for the key tap's thread.
-    private let listenerSnapshot = ListenerSnapshot()
+    /// Raycast's dictation indicator: whether a press is a stop (1.4.2).
+    private let hudWatcher = RaycastHUDWatcher()
+    /// An app reads the virtual mic (the indicator is watched only then).
+    private var virtualMicRead = false
     private var accessibilityObserver: NSObjectProtocol?
     /// A held F18 didn't stop the dictating app this session (review I2): F18 passes straight
     /// through until the app is restarted.
@@ -326,7 +328,7 @@ final class AppController: ObservableObject {
             // watcher so watchUsage registers afresh.
             usageWatcher = nil
             usageWatcherDevice = 0
-            listenerSnapshot.set(device: 0, appListening: false)
+            setVirtualMicRead(false)
             driverInstalled = false
             errorText = PipelineError.noVirtualMic.localizedDescription
             Diag.error("not starting: virtual mic driver not found")
@@ -361,7 +363,7 @@ final class AppController: ObservableObject {
         // Keep the real microphone closed until a call app listens to the
         // virtual mic (or the voice training window, the panel or Settings needs it).
         let demand = micDemand(virtualMic: virtualMic.id)
-        listenerSnapshot.set(device: virtualMic.id, appListening: demand.appListening)
+        setVirtualMicRead(demand.appListening)
         guard demand.micNeeded else {
             stopAudio(reason: "no app using the virtual mic")
             isIdle = true
@@ -512,7 +514,7 @@ final class AppController: ObservableObject {
 
     private func usageChanged(logListeners: Bool = true) {
         let demand = micDemand()
-        listenerSnapshot.set(device: usageWatcherDevice, appListening: demand.appListening)
+        setVirtualMicRead(demand.appListening)
         if logListeners {
             let users = AudioDevices.virtualMic().flatMap { AudioDevices.virtualMicUsers($0.id) }
             // Logged on change only: macOS's per-app input flags now also trigger this check.
@@ -1041,18 +1043,14 @@ final class AppController: ObservableObject {
             state = .notResponding
         } else if !trusted {
             state = .needsPermission
-        } else if keyTap != nil {
-            state = .active
+        } else if keyTap != nil || startKeyTap() {
+            // Installed. Raycast's indicator never seen after several starts: the tap stays (it
+            // passes every F18 and keeps watching), but says so.
+            state = hudWatcher.indicatorMissing ? .indicatorNotFound : .active
         } else {
-            let tap = DictationKeyTap(hooks: keyTapHooks())
-            if tap.start() {
-                keyTap = tap
-                state = .active
-            } else {
-                state = .failed
-            }
+            state = .failed
         }
-        if state != .active, let tap = keyTap {
+        if state != .active && state != .indicatorNotFound, let tap = keyTap {
             tap.stop() // sends a held stop first
             keyTap = nil
         }
@@ -1060,6 +1058,21 @@ final class AppController: ObservableObject {
             Diag.note("F18 key hold: \(state.logText) (checked: \(reason))")
             dictationKeyState = state
         }
+        hudWatcher.setActive(virtualMicRead && keyTap != nil)
+    }
+
+    private func startKeyTap() -> Bool {
+        let tap = DictationKeyTap(hooks: keyTapHooks())
+        guard tap.start() else { return false }
+        keyTap = tap
+        return true
+    }
+
+    /// Main thread, whenever it works out who needs the mic: Raycast's indicator is watched
+    /// only while an app reads the virtual mic (and the tap is on).
+    private func setVirtualMicRead(_ read: Bool) {
+        virtualMicRead = read
+        hudWatcher.setActive(read && keyTap != nil)
     }
 
     func openAccessibilitySettings() {
@@ -1070,15 +1083,20 @@ final class AppController: ObservableObject {
 
     /// What the tap's thread may ask: everything here is thread-safe.
     private func keyTapHooks() -> DictationKeyHooks {
-        let snapshot = listenerSnapshot
+        let hud = hudWatcher
         let session = pipeline.deliverySession
+        hud.onFirstSighting = { [weak self] in
+            MainActor.assumeIsolated {
+                self?.updateKeyTap(promptIfNeeded: false, reason: "Raycast's dictation indicator seen")
+            }
+        }
         return DictationKeyHooks(
-            cachedListening: { snapshot.cachedListening() },
-            appListening: { snapshot.appListeningNow() },
+            dictation: { hud.dictation() },
+            indicatorVisible: { hud.indicatorVisible() },
             pressTarget: { session.pressTarget() },
             played: { session.played(session: $0) },
-            prewarm: { [weak self] in
-                snapshot.markStarting() // the next press is a stop, even before Raycast is seen
+            startPassed: { [weak self] in
+                hud.startPassed() // the next press is a stop until the indicator shows (1 s at most)
                 Task { @MainActor in self?.prewarmMic() }
             },
             stopSent: { [weak self] outcome, ms in
@@ -1089,6 +1107,11 @@ final class AppController: ObservableObject {
                     guard let self else { return }
                     self.keyHoldNotResponding = true
                     self.updateKeyTap(promptIfNeeded: false, reason: "held F18 ignored") // removes the tap: F18 goes straight through
+                }
+            },
+            indicatorMissing: { [weak self] in
+                Task { @MainActor in
+                    self?.updateKeyTap(promptIfNeeded: false, reason: "Raycast's dictation indicator not found")
                 }
             },
             log: { Diag.note($0) })

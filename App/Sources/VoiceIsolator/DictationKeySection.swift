@@ -15,13 +15,17 @@ struct DictationKeySection: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if isOn && state == .notResponding {
+            if isOn && (state == .notResponding || state == .indicatorNotFound) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("Raycast didn't respond to the held F18; passing F18 straight through",
+                    Label(state == .notResponding
+                          ? "Raycast didn't respond to the held F18; passing F18 straight through"
+                          : "Can't see Raycast's dictation indicator; F18 not held",
                           systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(Color.orange)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Until you quit and reopen Mac Voice Isolator, F18 goes straight to the dictating app, so the end of a dictation can be cut off again.")
+                    Text(state == .notResponding
+                         ? "Until you quit and reopen Mac Voice Isolator, F18 goes straight to the dictating app, so the end of a dictation can be cut off again."
+                         : "F18 goes straight to the dictating app, so the end of a dictation can be cut off again. Holding resumes by itself once Raycast's indicator is seen during a dictation.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -48,7 +52,7 @@ struct DictationKeySection: View {
         switch state {
         case .active: return "Allowed"
         case .failed: return "Allowed, but not working"
-        case .needsPermission, .off, .notResponding: return "Not allowed"
+        case .needsPermission, .off, .notResponding, .indicatorNotFound: return "Not allowed"
         }
     }
 }

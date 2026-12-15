@@ -2,24 +2,27 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-/// What the key tap asks the app. Called on the tap's thread, except `appListening`.
+/// What the key tap asks the app, on the tap's thread. Each call is instant (cached values, no
+/// audio-system or window-server calls).
 struct DictationKeyHooks {
-    /// Instant (for the callback, no audio-system calls): the main thread's cached answer to
-    /// "does an app read the virtual mic?" (ListenerSnapshot.cachedListening).
-    var cachedListening: () -> Bool
-    /// macOS's list of processes reading the virtual mic (tens of ms of audio-system calls).
-    /// Never called inside the tap callback: on a background queue.
-    var appListening: () -> Bool
+    /// Raycast is dictating (RaycastHUD.dictating) and whether its indicator has never been seen
+    /// after several starts (RaycastHUD.indicatorMissing).
+    var dictation: () -> (dictating: Bool, indicatorMissing: Bool)
+    /// Raycast's indicator is up by a fresh poll; nil when not known.
+    var indicatorVisible: () -> Bool?
     /// Where a press right now is delivered (DeliverySession.pressTarget), or nil.
     var pressTarget: () -> DeliveryTarget?
     /// The reader's position in that session, or nil when the session is over.
     var played: (_ session: UInt64) -> UInt64?
-    /// F18 started dictation: open the real mic now, and treat the next press as a stop.
-    var prewarm: () -> Void
+    /// F18 was passed as a start: note it (RaycastHUD.startPassed, before returning) and open
+    /// the real mic.
+    var startPassed: () -> Void
     /// A held stop was sent (for the panel's "last stop held" caption).
     var stopSent: (_ outcome: HoldOutcome, _ heldMs: Int) -> Void
-    /// A held stop didn't stop the app: the tap passes F18 through from now on.
+    /// A held stop didn't stop Raycast: the tap passes F18 through from now on.
     var notResponding: () -> Void
+    /// Raycast's indicator was never seen after several starts (said once per session).
+    var indicatorMissing: () -> Void
     var log: (String) -> Void
 }
 
@@ -50,14 +53,13 @@ struct DictationKeyTapSystem {
 ///
 /// - Only keyDown and keyUp are tapped; anything but keycode 79 (F18), and Escape during a hold,
 ///   is returned unchanged before any other field is read.
-/// - The callback makes no audio-system calls: start vs stop comes from a cached answer.
-///   macOS's real listener check runs on `checkQueue` and its answer comes back to the tap
-///   thread. A decision slower than `DictationKey.slowDecision` cancels the hold and passes the
-///   key; a tap timeout (macOS passed the key on itself) cancels the hold, never sending a
-///   second F18.
+/// - The callback makes no audio-system or window-server calls: start vs stop comes from the
+///   cached sighting of Raycast's dictation indicator (RaycastHUD). A decision slower than
+///   `DictationKey.slowDecision` cancels the hold and passes the key; a tap timeout (macOS passed
+///   the key on itself) cancels the hold, never sending a second F18.
 /// - A held stop is checked every `pollInterval` and sent as F18 down + up, tagged with
-///   `DictationKey.syntheticTag` so this tap passes it. `DictationKey.verifyAfter` later, if the
-///   app still reads the virtual mic, the tap passes F18 through for good (`hooks.notResponding`).
+///   `DictationKey.syntheticTag` so this tap passes it. `DictationKey.verifyAfter` later, if
+///   Raycast's indicator is still up, the tap passes F18 through for good (`hooks.notResponding`).
 /// - Escape during a hold sends the held F18 first, then the Escape.
 /// - Removing the tap (feature off, app quitting) sends a held stop first. If the app crashes
 ///   the tap dies with it and F18 reaches Raycast directly again.
@@ -68,7 +70,6 @@ final class DictationKeyTap: @unchecked Sendable {
 
     private let hooks: DictationKeyHooks
     private let system: DictationKeyTapSystem
-    private let checkQueue = DispatchQueue(label: "VoiceIsolator.F18Check", qos: .userInteractive)
     // Tap thread only (after start() returns).
     private var rules = DictationKeyRules()
     private var port: CFMachPort?
@@ -77,6 +78,7 @@ final class DictationKeyTap: @unchecked Sendable {
     private var heldFlags: CGEventFlags = []
     private var lastDisableLog: TimeInterval?
     private var disablesNotLogged = 0
+    private var saidIndicatorMissing = false
     // Set once in start(), read by stop() and the check queue.
     private var runLoop: CFRunLoop?
     private var thread: Thread?
@@ -196,7 +198,8 @@ final class DictationKeyTap: @unchecked Sendable {
         let decision = rules.decide(press, featureOn: true, now: entered) { [hooks] in
             // The press position first: it is "now".
             let target = hooks.pressTarget()
-            return PressContext(maybeListening: hooks.cachedListening(), target: target)
+            let d = hooks.dictation()
+            return PressContext(dictating: d.dictating, indicatorMissing: d.indicatorMissing, target: target)
         }
         if case .hold = decision {
             let took = Self.now() - entered
@@ -207,7 +210,12 @@ final class DictationKeyTap: @unchecked Sendable {
             }
         }
         if let line = decision.logLine { hooks.log(line) }
-        if decision.prewarmsMic { hooks.prewarm() }
+        if decision == .pass(.indicatorNotFound) && !saidIndicatorMissing {
+            saidIndicatorMissing = true
+            hooks.log("Raycast's dictation indicator not found; F18 not held")
+            hooks.indicatorMissing()
+        }
+        if decision.prewarmsMic { hooks.startPassed() }
         switch decision {
         case .pass:
             return pass
@@ -215,7 +223,6 @@ final class DictationKeyTap: @unchecked Sendable {
             return nil
         case .hold:
             heldFlags = flags
-            if let id = rules.hold?.id { confirmListening(holdID: id) }
             updatePolling()
             return nil
         }
@@ -233,23 +240,6 @@ final class DictationKeyTap: @unchecked Sendable {
         system.post(copy)
         updatePolling()
         return nil
-    }
-
-    /// macOS's real listener check, off the callback; the answer comes back to the tap thread.
-    private func confirmListening(holdID: Int) {
-        guard let loop = runLoop else { return }
-        let hooks = hooks
-        checkQueue.async { [self] in
-            let listening = hooks.appListening()
-            perform(on: loop) { [self] in
-                let step = rules.confirm(id: holdID, listening: listening, now: Self.now())
-                if step.send != nil {
-                    _ = finish(step)
-                    hooks.prewarm() // it was a start
-                }
-                updatePolling()
-            }
-        }
     }
 
     private func updatePolling() {
@@ -277,17 +267,9 @@ final class DictationKeyTap: @unchecked Sendable {
             let step = rules.step(played: hooks.played(session), now: now)
             if step.send != nil { _ = finish(step) }
         }
-        if let presses = rules.verifyDue(now: now), let loop = runLoop {
-            let hooks = hooks
-            checkQueue.async { [self] in
-                let listening = hooks.appListening()
-                perform(on: loop) { [self] in
-                    if rules.verified(stillListening: listening, pressesAtCheck: presses) {
-                        hooks.log("F18 sent but the app kept listening: passing F18 straight through from now on")
-                        hooks.notResponding()
-                    }
-                }
-            }
+        if rules.verifyDue(now: now), rules.verified(stillDictating: hooks.indicatorVisible()) {
+            hooks.log("F18 sent but Raycast's dictation indicator is still up: passing F18 straight through from now on")
+            hooks.notResponding()
         }
         updatePolling()
     }

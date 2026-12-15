@@ -81,13 +81,18 @@ The power switch at the top turns processing off; the virtual mic then passes yo
 
 ### Dictation key (F18, this fork 1.4.0+)
 
-For dictation apps started and stopped with plain **F18** (Raycast here). The audio reaches the
+For **Raycast** dictation started and stopped with plain **F18**. The audio reaches the
 dictating app about half a second behind your voice, so stopping right after your last word used
 to cut it off. With **Hold F18 until dictation audio is delivered** on (Settings, default on):
 
-- **Starting** (nothing is listening to Voice Isolator Microphone): F18 goes straight through,
-  and the real mic opens at once so your first words aren't clipped.
-- **Stopping** (an app is listening): the app keeps the key back until everything you said
+- The app tells starting from stopping by Raycast's small dictation indicator: while Raycast
+  dictates it shows a little on-screen window, and the app checks for it (only which app owns a
+  window, its layer and its size; never titles or content) ten times a second, only while an app
+  is reading Voice Isolator Microphone. If it can't be sure, it treats the press as a start and
+  lets it straight through.
+- **Starting** (no indicator): F18 goes straight through, and the real mic opens at once so your
+  first words aren't clipped.
+- **Stopping** (the indicator is up): the app keeps the key back until everything you said
   before pressing it has reached the dictating app, then sends F18 itself. Usually about half a
   second; never more than 2 s. Pressing F18 again during that wait is ignored (the stop is
   already on its way).
@@ -96,16 +101,19 @@ to cut it off. With **Hold F18 until dictation audio is delivered** on (Settings
   held F18 at once and then the Escape, so the dictation stops (keeping its text) first.
 - The menu bar panel shows one small line under the status: what F18 does now, and after each
   stop how long it was held ("F18: last stop held 0.62 s for your last words").
-- If the dictating app is still listening 1.5 s after the app sent F18, the app concludes the
-  dictating app ignored it, and F18 goes straight through until you quit and reopen Mac Voice
-  Isolator (Settings shows "Raycast didn't respond to the held F18; passing F18 straight
-  through").
+- If Raycast's indicator is still up 1.5 s after the app sent F18, the app concludes Raycast
+  ignored it, and F18 goes straight through until you quit and reopen Mac Voice Isolator
+  (Settings shows "Raycast didn't respond to the held F18; passing F18 straight through").
+- If the indicator has never been seen after three starts (say Raycast redesigns it), F18 isn't
+  held and the panel says "F18: goes straight to Raycast (can't see Raycast's dictation
+  indicator)"; holding resumes by itself once the indicator is seen.
 - Starting also opens the real mic for 4 s even if the dictating app uses another mic, so the
   orange mic dot can show briefly then.
 
 This needs **Accessibility** permission (System Settings > Privacy & Security > Accessibility),
 because the app has to see and hold back a key. macOS asks once; Settings shows whether it's
-allowed, with a button to that pane. The app looks only at F18 (and at Escape while it holds
+allowed, with a button to that pane. Watching the indicator needs no extra permission (no
+Screen Recording: window titles and content are never read). The app looks only at F18 (and at Escape while it holds
 F18) and returns every other key unchanged without reading it. Without the permission, with the setting off, or whenever the app
 isn't running (quit or crashed), F18 goes straight to the dictating app as before. The
 permission belongs to the app's signature: a build signed with a different identity has to be

@@ -24,8 +24,8 @@ enum DictationKeyTest {
         KeyPress(keyCode: code, phase: .up, userData: tag)
     }
     static let target = DeliveryTarget(position: 100_000, session: 7)
-    static let listening = PressContext(maybeListening: true, target: target)
-    static let notListening = PressContext(maybeListening: false, target: target)
+    static let listening = PressContext(dictating: true, target: target)
+    static let notListening = PressContext(dictating: false, target: target)
 
     static func main() {
         startPassesThrough()
@@ -38,12 +38,12 @@ enum DictationKeyTest {
         failSafe()
         flushOnStop()
         staleReleaseFlag()
-        confirmation()
+        hudDecisions()
+        indicatorNeverSeen()
         capVersusStopped()
         passedReleaseDuringHold()
         escapeAndCancel()
         echoAndVerification()
-        listenerCache()
         panelCaption()
         deliveryMath()
         logLines()
@@ -57,10 +57,10 @@ enum DictationKeyTest {
     /// Start: no app listens to the virtual mic, so F18 goes straight through (and the mic warms up).
     static func startPassesThrough() {
         var r = DictationKeyRules()
-        check(r.decide(down(), featureOn: true) { notListening } == .pass(.noAppListening), "start passes through")
+        check(r.decide(down(), featureOn: true) { notListening } == .pass(.notDictating), "start passes through")
         check(r.decide(up(), featureOn: true) { notListening } == .pass(.release), "its release passes too")
         check(r.hold == nil, "no hold on a start")
-        check(KeyDecision.pass(.noAppListening).prewarmsMic, "a start warms the mic")
+        check(KeyDecision.pass(.notDictating).prewarmsMic, "a start warms the mic")
         check(!KeyDecision.pass(.release).prewarmsMic && !KeyDecision.hold(target).prewarmsMic, "nothing else warms it")
     }
 
@@ -116,7 +116,7 @@ enum DictationKeyTest {
         check(r.decide(up(), featureOn: true, now: 0.25) { listening } == .swallow(.releaseOfHeldPress), "its release swallowed")
         check(r.step(played: target.position, now: 0.5) == .send(.delivered, heldMs: 500), "one send for both presses")
         // After the hold: a new press is judged afresh (here: a start).
-        check(r.decide(down(), featureOn: true, now: 0.7) { notListening } == .pass(.noAppListening), "next press judged afresh")
+        check(r.decide(down(), featureOn: true, now: 0.7) { notListening } == .pass(.notDictating), "next press judged afresh")
     }
 
     /// Autorepeat follows its press: swallowed when the press was, passed when it passed.
@@ -161,7 +161,7 @@ enum DictationKeyTest {
     /// Never swallow without a guaranteed send: no positions, or the feature off, passes.
     static func failSafe() {
         var r = DictationKeyRules()
-        check(r.decide(down(), featureOn: true) { PressContext(maybeListening: true, target: nil) } == .pass(.audioNotRunning),
+        check(r.decide(down(), featureOn: true) { PressContext(dictating: true, target: nil) } == .pass(.audioNotRunning),
               "listening but no audio positions: passes")
         check(r.hold == nil, "no hold without a target")
         check(r.decide(up(), featureOn: true) { listening } == .pass(.release), "its release passes")
@@ -184,27 +184,8 @@ enum DictationKeyTest {
         _ = r.decide(down(), featureOn: true, now: 0) { listening }
         _ = r.step(played: target.position, now: 0.4)
         // Release missed; next press is a start.
-        check(r.decide(down(), featureOn: true, now: 3) { notListening } == .pass(.noAppListening), "start passes")
+        check(r.decide(down(), featureOn: true, now: 3) { notListening } == .pass(.notDictating), "start passes")
         check(r.decide(up(), featureOn: true, now: 3.1) { notListening } == .pass(.release), "its release passes")
-    }
-
-    /// macOS's answer arrives after the press (off the callback): nobody reads, so it was a
-    /// start and is sent at once; someone reads, so the hold goes on. A stale answer does nothing.
-    static func confirmation() {
-        var r = DictationKeyRules()
-        _ = r.decide(down(), featureOn: true, now: 0) { listening }
-        let id = r.hold!.id
-        check(r.confirm(id: id + 1, listening: false, now: 0.02) == .idle, "another hold's answer ignored")
-        check(r.confirm(id: id, listening: false, now: 0.02) == .send(.notListening, heldMs: 20), "phantom: start sent at once")
-        check(r.hold == nil, "no hold after a phantom")
-        check(r.decide(up(), featureOn: true, now: 0.1) { listening } == .swallow(.releaseOfHeldPress), "its release still swallowed")
-        var real = DictationKeyRules()
-        _ = real.decide(down(), featureOn: true, now: 0) { listening }
-        check(real.confirm(id: real.hold!.id, listening: true, now: 0.02) == .wait, "really listening: keep holding")
-        check(real.hold?.confirmed == true, "marked confirmed")
-        check(!HoldOutcome.notListening.isStop && HoldOutcome.delivered.isStop && HoldOutcome.capReached.isStop
-              && HoldOutcome.escape.isStop && !HoldOutcome.tapStopping.isStop && !HoldOutcome.audioStopped.isStop,
-              "which sends count as stops (checked afterwards)")
     }
 
     /// Audio gone at the cap: the reason is that the audio stopped, not the cap.
@@ -249,67 +230,106 @@ enum DictationKeyTest {
         check(r.decide(down(), featureOn: true, now: 0.6) { listening } == .pass(.echoOfOwnSend), "echo within 300 ms passes")
         check(r.decide(up(), featureOn: true, now: 0.61) { listening } == .pass(.release), "echo release passes")
         check(r.hold == nil, "no hold from an echo")
-        check(r.verifyDue(now: 1.9) == nil, "check not due before 1.5 s")
-        let presses = r.verifyDue(now: 2.0)
-        check(presses != nil, "check due at 1.5 s (an echo doesn't cancel it)")
-        check(r.verifyDue(now: 2.1) == nil, "due once")
-        check(!r.verified(stillListening: false, pressesAtCheck: presses!), "stopped listening: fine")
+        check(!r.verifyDue(now: 1.9), "check not due before 1.5 s")
+        check(r.verifyDue(now: 2.0), "check due at 1.5 s (an echo doesn't cancel it)")
+        check(!r.verifyDue(now: 2.1), "due once")
+        check(!r.verified(stillDictating: false), "indicator gone: fine")
         check(!r.notResponding, "still active")
 
         var bad = DictationKeyRules()
         _ = bad.decide(down(), featureOn: true, now: 0) { listening }
         _ = bad.step(played: target.position, now: 0.5)
         bad.noteSent(.delivered, now: 0.5)
-        let p = bad.verifyDue(now: 2.0)!
-        check(bad.verified(stillListening: true, pressesAtCheck: p), "still listening after our stop: pass-through")
+        check(bad.verifyDue(now: 2.0), "due")
+        check(!bad.verified(stillDictating: nil), "indicator not known: never trips")
+        check(!bad.notResponding, "not switched on doubt")
+        check(bad.verified(stillDictating: true), "indicator still up after our stop: pass-through")
         check(bad.notResponding, "switched")
         check(bad.decide(down(), featureOn: true, now: 3) { listening } == .pass(.notResponding), "F18 passes from now on")
         check(bad.hold == nil, "never held again")
 
-        // He pressed F18 again (a new dictation) before the answer: the check is moot.
-        var again = DictationKeyRules()
-        _ = again.decide(down(), featureOn: true, now: 0) { listening }
-        _ = again.step(played: target.position, now: 0.5)
-        again.noteSent(.capReached, now: 0.5)
-        let q = again.verifyDue(now: 2.0)!
-        _ = again.decide(down(), featureOn: true, now: 2.01) { notListening }
-        check(!again.verified(stillListening: true, pressesAtCheck: q), "a press since the check makes it moot")
         // A press before the check is due cancels it.
         var early = DictationKeyRules()
         early.noteSent(.delivered, now: 0)
         _ = early.decide(down(), featureOn: true, now: 1.0) { notListening }
-        check(early.verifyDue(now: 2.0) == nil, "a real press cancels the pending check")
-        // A start sent at once isn't checked.
-        var start = DictationKeyRules()
-        start.noteSent(.notListening, now: 0)
-        check(start.verifyDue(now: 5) == nil, "starts aren't checked")
-        check(!start.needsPolling, "nothing to poll")
+        check(!early.verifyDue(now: 2.0), "a real press cancels the pending check")
+        // Flushes and stopped audio aren't checked.
+        var flush = DictationKeyRules()
+        flush.noteSent(.tapStopping, now: 0)
+        check(!flush.verifyDue(now: 5), "flushes aren't checked")
+        check(!flush.needsPolling, "nothing to poll")
+        check(HoldOutcome.delivered.isStop && HoldOutcome.capReached.isStop && HoldOutcome.escape.isStop
+              && !HoldOutcome.tapStopping.isStop && !HoldOutcome.audioStopped.isStop, "which sends are checked")
     }
 
-    /// 1.4.1: the tap decides start vs stop from the main thread's cached answer (macOS's list of
-    /// readers), never the driver's count, which read 0 while Raycast listened (live, 13:41).
-    static func listenerCache() {
-        var c = ListenerCache()
-        check(!c.value(now: 0), "starts as nobody listening")
-        // The 13:41 case: the driver said 0, macOS said 1: the main thread stores macOS's answer.
-        c.set(listening: true)
-        check(c.value(now: 1), "macOS says Raycast listens: a press is a stop")
+    /// 1.4.2: "dictating" is Raycast's indicator (window layer 101, under 80 pt tall).
+    static func hudDecisions() {
+        let pids: Set<Int32> = [500]
+        // The live sample: 10 x 10 then 120 x 36 at layer 101, owned by Raycast.
+        check(RaycastHUD.isIndicator(ownerPID: 500, ownerName: "Raycast", layer: 101, height: 36, raycastPIDs: pids), "120x36 HUD")
+        check(RaycastHUD.isIndicator(ownerPID: 500, ownerName: "Raycast", layer: 101, height: 10, raycastPIDs: pids), "10x10 first frame")
+        check(!RaycastHUD.isIndicator(ownerPID: 500, ownerName: "Raycast", layer: 101, height: 400, raycastPIDs: pids), "a tall window isn't it")
+        check(!RaycastHUD.isIndicator(ownerPID: 500, ownerName: "Raycast", layer: 8, height: 36, raycastPIDs: pids), "other layer isn't it")
+        check(!RaycastHUD.isIndicator(ownerPID: 501, ownerName: "Raycast", layer: 101, height: 36, raycastPIDs: pids),
+              "matched by Raycast's process id when known (a look-alike name doesn't count)")
+        check(RaycastHUD.isIndicator(ownerPID: 501, ownerName: "Raycast", layer: 101, height: 36, raycastPIDs: []), "falls back to the owner name")
+        check(!RaycastHUD.isIndicator(ownerPID: 501, ownerName: "Other", layer: 101, height: 36, raycastPIDs: []), "other apps' windows")
+        check(!RaycastHUD.isIndicator(ownerPID: 500, ownerName: "Raycast", layer: 101, height: 0, raycastPIDs: pids), "zero height")
+
+        var h = RaycastHUD()
+        check(h.indicatorVisible(now: 0) == nil && !h.dictating(now: 0), "nothing polled: unknown, not dictating (pass)")
+        // Visible (fresh): a press is a stop, held.
+        h.observe(visible: true, now: 10)
+        check(h.indicatorVisible(now: 10.1) == true && h.dictating(now: 10.1), "indicator up: dictating")
         var r = DictationKeyRules()
-        check(r.decide(down(), featureOn: true, now: 1) { PressContext(maybeListening: c.value(now: 1), target: target) } == .hold(target),
-              "the 13:41 scenario is held")
-        c.set(listening: false)
-        check(!c.value(now: 2), "nobody listens: a press is a start")
-        // Optimistic after a start passes: Raycast is about to listen, so the next press is a stop.
-        c.markStarting(now: 10)
-        check(c.value(now: 10.5), "right after a start: treated as listening")
-        c.set(listening: false) // the main thread re-checks before Raycast opens the mic
-        check(c.value(now: 12), "an early 'nobody' doesn't undo the optimistic flag")
-        check(!c.value(now: 10 + ListenerCache.optimisticSeconds + 0.01), "lapses if no app starts listening")
-        c.markStarting(now: 20)
-        c.set(listening: true)
-        c.set(listening: false) // Raycast listened and stopped again: the real answer wins
-        check(!c.value(now: 20.5), "a real listen then stop ends the optimistic flag")
-        check(ListenerCache.optimisticSeconds == 4, "optimistic as long as the mic warm-up (MicDemand.prewarmSeconds)")
+        check(r.decide(down(), featureOn: true, now: 10.1) { PressContext(dictating: h.dictating(now: 10.1), target: target) } == .hold(target),
+              "indicator up: stop held")
+        // Absent (fresh), even though an app reads the mic (the 13:56 case): a start, passed.
+        h.observe(visible: false, now: 20)
+        check(!h.dictating(now: 20.05), "indicator gone: not dictating")
+        var s2 = DictationKeyRules()
+        check(s2.decide(down(), featureOn: true, now: 20.05) { PressContext(dictating: h.dictating(now: 20.05), target: target) } == .pass(.notDictating),
+              "indicator absent: start passed")
+        // Stale: the last poll says up, but it's old (polling stopped or fell behind): pass.
+        h.observe(visible: true, now: 30)
+        check(h.indicatorVisible(now: 30 + RaycastHUD.staleAfter + 0.01) == nil, "stale: unknown")
+        check(!h.dictating(now: 30 + RaycastHUD.staleAfter + 0.01), "stale: not dictating (never hold on doubt)")
+        check(RaycastHUD.staleAfter == 0.5, "stale after 0.5 s (5 polls)")
+        // Optimistic: after a passed start, the next press within 1 s is a stop, until the HUD shows.
+        h.observe(visible: false, now: 40)
+        h.startPassed(now: 40)
+        h.observe(visible: false, now: 40.3)
+        check(h.dictating(now: 40.5), "within 1 s of a start: dictating")
+        check(!h.dictating(now: 41.01), "optimism lapses after 1 s without the indicator")
+        h.startPassed(now: 50)
+        h.observe(visible: true, now: 50.3)
+        h.observe(visible: false, now: 50.4)
+        check(!h.dictating(now: 50.45), "the indicator appearing ends the optimism (a gone indicator counts at once)")
+        check(RaycastHUD.optimisticSeconds == 1, "optimistic for 1 s")
+    }
+
+    /// 3 starts with no indicator ever seen: F18 isn't held (logged once, shown); seeing it later recovers.
+    static func indicatorNeverSeen() {
+        var h = RaycastHUD()
+        for i in 0..<3 {
+            check(!h.indicatorMissing, "not yet after \(i) starts")
+            h.startPassed(now: Double(i * 10))
+            h.observe(visible: false, now: Double(i * 10) + 1)
+        }
+        check(h.indicatorMissing, "missing after 3 starts")
+        h.observe(visible: true, now: 100) // e.g. while dictating with F18 passed through
+        var r = DictationKeyRules()
+        check(r.decide(down(), featureOn: true, now: 100) { PressContext(dictating: true, indicatorMissing: true, target: target) }
+              == .pass(.indicatorNotFound), "indicator missing: F18 passes, never held")
+        check(KeyDecision.pass(.indicatorNotFound).prewarmsMic, "and still warms the mic")
+        check(!h.indicatorMissing, "seen once: holding resumes")
+        var seen = RaycastHUD()
+        seen.observe(visible: true, now: 0)
+        for i in 1...5 { seen.startPassed(now: Double(i * 10)) }
+        check(!seen.indicatorMissing, "seen this session: never gives up")
+        check(DictationKeyState.indicatorNotFound.panelCaption(lastHold: nil)
+              == "F18: goes straight to Raycast (can't see Raycast's dictation indicator)", "panel caption")
+        check(DictationKeyState.indicatorNotFound.logText == "Raycast's dictation indicator not found; F18 not held", "log text")
     }
 
     static func panelCaption() {
@@ -325,8 +345,8 @@ enum DictationKeyTest {
         check(DictationKeyState.failed.panelCaption(lastHold: nil) == "F18: goes straight to Raycast (couldn't watch the key)", "failed")
         check(LastHold.from(.delivered, heldMs: 5) != nil && LastHold.from(.escape, heldMs: 5) != nil
               && LastHold.from(.capReached, heldMs: 2000) != nil, "stops are shown")
-        check(LastHold.from(.notListening, heldMs: 20) == nil && LastHold.from(.tapStopping, heldMs: 5) == nil
-              && LastHold.from(.audioStopped, heldMs: 5) == nil, "starts, flushes and stopped audio aren't")
+        check(LastHold.from(.tapStopping, heldMs: 5) == nil
+              && LastHold.from(.audioStopped, heldMs: 5) == nil, "flushes and stopped audio aren't")
         // Mac busy caption: shown for 10 s after the raw mic last stood in.
         check(BusyCaption.show(lastUnfiltered: nil, now: 5) == false, "never stood in: no caption")
         check(BusyCaption.show(lastUnfiltered: 100, now: 109.9), "within 10 s: caption")
@@ -362,8 +382,7 @@ enum DictationKeyTest {
         check(DictationKey.logLine(.audioStopped, heldMs: 3) == "F18 stop held 3 ms (audio stopped)", "stopped line")
         check(DictationKey.logLine(.tapStopping, heldMs: 3) == "F18 stop held 3 ms (sent early: key hold turned off or app quitting)", "flush line")
         check(DictationKey.logLine(.escape, heldMs: 7) == "F18 stop held 7 ms (sent early: Escape pressed)", "escape line")
-        check(DictationKey.logLine(.notListening, heldMs: 20).hasPrefix("F18 start sent after 20 ms"), "phantom start line")
-        check(KeyDecision.pass(.noAppListening).logLine == "F18 passed through: no app listening", "pass line")
+        check(KeyDecision.pass(.notDictating).logLine == "F18 passed through: Raycast not dictating", "pass line")
         check(KeyDecision.pass(.audioNotRunning).logLine == "F18 passed through: audio not running", "no-audio line")
         check(KeyDecision.swallow(.pressedDuringHold).logLine == "F18 pressed again during a hold: ignored", "repeat line")
         check(KeyDecision.pass(.notF18).logLine == nil && KeyDecision.pass(.release).logLine == nil

@@ -81,3 +81,16 @@ keyDown/keyUp only) while the "Hold F18" setting is on.
 - Removing the permission (or turning the setting off) removes the tap. Noticing a removed
   permission is best effort: the app re-checks when macOS announces an Accessibility change and
   whenever Settings opens; until then macOS simply stops delivering keys to the tap.
+
+## Addendum: 1.4.2 reading Raycast's window list (15 Dec 2026)
+
+To tell a stop from a start, the app asks macOS for the list of on-screen windows
+(`CGWindowListCopyWindowInfo`, on-screen only) ten times a second, only while an app reads the
+virtual mic and the F18 setting is on (otherwise not at all). From each entry it reads the owner's
+process id and name, the window layer and the window's size, and only to answer "does Raycast
+(bundle `com.raycast.macos`) show a window at layer 101 under 80 pt tall?". It never reads window
+titles or content, never takes screenshots, and stores and logs nothing about other apps'
+windows. That needs no Screen Recording permission (macOS leaves window titles out of the list
+for apps without it; owner, layer and bounds are always present). Raycast's process ids come from
+`NSRunningApplication`. Measured cost: about 0.25 ms per look, 0.3% of one core at 10 Hz.
+

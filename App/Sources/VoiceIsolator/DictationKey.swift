@@ -4,18 +4,19 @@ import Foundation
 ///
 /// Raycast dictation starts and stops on plain F18. Audio reaches Raycast about 0.5 s behind his
 /// voice (the gate's 300 ms look-ahead, the chunk and the cushion), so stopping right after the
-/// last word lost the tail. While the app runs, an event tap (DictationKeyTap) sees F18 first:
-/// - **Start** (the cached answer says no app reads the virtual mic, ListenerCache): F18 passes
-///   straight through, and the real mic is opened at once so the first words aren't clipped.
-/// - **Stop** (the cached answer says an app reads): the press and its release are swallowed. Off
-///   the tap's callback, macOS is asked afresh; if nobody really reads, it was a start after all
-///   and F18 is sent at once. Otherwise, once
-///   every mic sample heard before the press has been played into the virtual mic, plus a margin
-///   for the driver and the reading app, the tap posts its own F18 (tagged, so it passes
-///   through). Never later than `holdCap`.
-/// - After a held stop is sent, if the app is still reading the virtual mic `verifyAfter` later,
-///   the stop didn't work: the feature switches to plain pass-through for the rest of the app's
-///   session (Settings says so).
+/// last word lost the tail. While the app runs, an event tap (DictationKeyTap) sees F18 first.
+/// "Dictating" means Raycast shows its dictation indicator (RaycastHUD; 1.4.2: Raycast reads the
+/// virtual mic for minutes around a dictation, so "an app is reading" can't tell):
+/// - **Start** (no indicator, or not known for sure): F18 passes straight through, and the real
+///   mic is opened at once so the first words aren't clipped. Never held on doubt.
+/// - **Stop** (the indicator is up): the press and its release are swallowed; once every mic
+///   sample heard before the press has been played into the virtual mic, plus a margin for the
+///   driver and the reading app, the tap posts its own F18 (tagged, so it passes through). Never
+///   later than `holdCap`.
+/// - After a held stop is sent, if the indicator is still up `verifyAfter` later, the stop didn't
+///   work: the feature switches to plain pass-through for the rest of the app's session.
+/// - If the indicator has never been seen after `RaycastHUD.startsBeforeGivingUp` starts, F18 is
+///   not held (Settings and the panel say so), so a Raycast redesign degrades safely.
 /// These rules are pure, so they are tested without a keyboard or audio
 /// (Tests/dictation_key_test.swift).
 enum DictationKey {
@@ -31,7 +32,7 @@ enum DictationKey {
     /// An untagged F18 this soon after our own is another tool re-posting ours: it passes, so
     /// the two of us can't loop.
     static let echoWindow: TimeInterval = 0.3
-    /// After a held stop is sent, the app should have stopped reading the virtual mic by then.
+    /// After a held stop is sent, Raycast's dictation indicator should be gone by then.
     static let verifyAfter: TimeInterval = 1.5
     /// The tap's callback must decide quickly: a decision this slow (macOS may already have
     /// passed the key on) cancels the hold and passes the key.
@@ -41,8 +42,6 @@ enum DictationKey {
     static func logLine(_ outcome: HoldOutcome, heldMs: Int) -> String {
         let why: String
         switch outcome {
-        case .notListening:
-            return "F18 start sent after \(heldMs) ms (no app was really reading the virtual mic)"
         case .delivered: why = "audio delivered"
         case .capReached: why = "cap reached"
         case .audioStopped: why = "audio stopped"
@@ -77,17 +76,21 @@ struct DeliveryTarget: Equatable {
 
 /// What the tap knows at an F18 press: cheap reads only (the callback must be fast).
 struct PressContext: Equatable {
-    /// The cached answer says an app reads the virtual mic. May be stale: confirmed off the
-    /// callback (`DictationKeyRules.confirm`).
-    var maybeListening: Bool
+    /// Raycast's dictation indicator is up (fresh), or a start was passed under a second ago
+    /// (RaycastHUD.dictating). Unknown or stale counts as false: never hold on doubt.
+    var dictating: Bool
+    /// The indicator was never seen after several starts this session (RaycastHUD.indicatorMissing).
+    var indicatorMissing = false
     /// Nil when audio isn't running or positions aren't known yet: then F18 is never held.
     var target: DeliveryTarget?
 }
 
 enum PassReason: Equatable {
     case notF18, ownEvent, modifiers, featureOff, release, repeatOfPassedPress
-    /// Start: no app reads the virtual mic (cached answer).
-    case noAppListening
+    /// Start: Raycast isn't dictating (or it isn't known for sure).
+    case notDictating
+    /// Raycast's dictation indicator has never been seen: F18 isn't held.
+    case indicatorNotFound
     /// An app may listen but audio positions aren't available: never swallow without a sure send.
     case audioNotRunning
     /// Another tool re-posted our F18 without our tag (`DictationKey.echoWindow`).
@@ -105,16 +108,16 @@ enum SwallowReason: Equatable {
 enum KeyDecision: Equatable {
     case pass(PassReason)
     case swallow(SwallowReason)
-    /// Swallow this press and hold it until the target is delivered (after `confirm`).
+    /// Swallow this press and hold it until the target is delivered.
     case hold(DeliveryTarget)
 
     /// A start: open the real mic now so the first words aren't clipped.
-    var prewarmsMic: Bool { self == .pass(.noAppListening) }
+    var prewarmsMic: Bool { self == .pass(.notDictating) || self == .pass(.indicatorNotFound) }
 
     /// The diagnostics line for this decision, if it gets one.
     var logLine: String? {
         switch self {
-        case .pass(.noAppListening): return "F18 passed through: no app listening"
+        case .pass(.notDictating): return "F18 passed through: Raycast not dictating"
         case .pass(.audioNotRunning): return "F18 passed through: audio not running"
         case .pass(.echoOfOwnSend): return "F18 passed through: arrived right after our own (another tool re-sent it)"
         case .swallow(.pressedDuringHold): return "F18 pressed again during a hold: ignored"
@@ -131,8 +134,6 @@ enum HoldOutcome: Equatable {
     case tapStopping
     /// Escape was pressed during the hold: the stop goes first, then the Escape.
     case escape
-    /// macOS says no app reads the virtual mic: the press was a start; send at once.
-    case notListening
 
     /// A stop that should make the app stop reading (so it is checked afterwards).
     var isStop: Bool { self == .delivered || self == .capReached || self == .escape }
@@ -171,8 +172,6 @@ struct DictationKeyRules {
         var target: DeliveryTarget
         var started: TimeInterval
         var id: Int
-        /// macOS confirmed an app reads the virtual mic.
-        var confirmed = false
     }
 
     private(set) var hold: Hold?
@@ -185,9 +184,6 @@ struct DictationKeyRules {
     /// A held stop didn't stop the app: pass F18 through from now on.
     private(set) var notResponding = false
     private var nextID = 0
-    /// Fresh F18 presses so far (not echoes): a check whose answer arrives after another press
-    /// is moot.
-    private(set) var realPresses = 0
 
     mutating func decide(_ e: KeyPress, featureOn: Bool, now: TimeInterval = 0,
                          context: () -> PressContext) -> KeyDecision {
@@ -208,7 +204,6 @@ struct DictationKeyRules {
             if let t = lastSent, now - t < DictationKey.echoWindow { return .pass(.echoOfOwnSend) }
             // A real press after our send: the app's state is his again, so the check is moot.
             verifyAt = nil
-            realPresses += 1
             if hold != nil {
                 swallowingPress = true
                 return .swallow(.pressedDuringHold)
@@ -216,25 +211,14 @@ struct DictationKeyRules {
             guard featureOn else { return .pass(.featureOff) }
             guard !notResponding else { return .pass(.notResponding) }
             let c = context()
-            guard c.maybeListening else { return .pass(.noAppListening) }
+            guard !c.indicatorMissing else { return .pass(.indicatorNotFound) }
+            guard c.dictating else { return .pass(.notDictating) }
             guard let target = c.target else { return .pass(.audioNotRunning) }
             nextID += 1
             hold = Hold(target: target, started: now, id: nextID)
             swallowingPress = true
             return .hold(target)
         }
-    }
-
-    /// macOS's answer for hold `id`: nobody reads the virtual mic, so the press was a start
-    /// (send now); otherwise keep holding.
-    mutating func confirm(id: Int, listening: Bool, now: TimeInterval) -> HoldStep {
-        guard let h = hold, h.id == id else { return .idle }
-        guard !listening else {
-            hold?.confirmed = true
-            return .wait
-        }
-        hold = nil
-        return .send(.notListening, heldMs: Self.ms(now - h.started))
     }
 
     /// Checks a running hold against the reader's position (`played`, nil when the hold's audio
@@ -289,18 +273,17 @@ struct DictationKeyRules {
         verifyAt = outcome.isStop ? now + DictationKey.verifyAfter : nil
     }
 
-    /// Once, when the check of the last stop is due: the press count to hand back to `verified`.
-    mutating func verifyDue(now: TimeInterval) -> Int? {
-        guard let at = verifyAt, now >= at else { return nil }
+    /// True once, when the check of the last held stop is due.
+    mutating func verifyDue(now: TimeInterval) -> Bool {
+        guard let at = verifyAt, now >= at else { return false }
         verifyAt = nil
-        return realPresses
+        return true
     }
 
-    /// The check's answer: the app still reads the virtual mic after our stop, so it ignored it.
-    /// Moot if F18 was pressed since the check started. Returns true when this switched the tap
-    /// to pass-through.
-    mutating func verified(stillListening: Bool, pressesAtCheck: Int) -> Bool {
-        guard stillListening, !notResponding, pressesAtCheck == realPresses else { return false }
+    /// The check's answer: Raycast's indicator is still up (`true`), gone (`false`) or not known
+    /// (`nil`: never trips). Returns true when this switched the tap to pass-through.
+    mutating func verified(stillDictating: Bool?) -> Bool {
+        guard stillDictating == true, !notResponding else { return false }
         notResponding = true
         return true
     }
@@ -324,6 +307,8 @@ enum DictationKeyState: Equatable {
     /// A held F18 didn't stop the dictating app: F18 passes straight through until the app
     /// restarts.
     case notResponding
+    /// Raycast's dictation indicator was never seen: F18 passes straight through (1.4.2).
+    case indicatorNotFound
 
     var logText: String {
         switch self {
@@ -332,6 +317,7 @@ enum DictationKeyState: Equatable {
         case .active: return "on"
         case .failed: return "couldn't watch the key (F18 passes straight through)"
         case .notResponding: return "Raycast didn't respond to the held F18; passing F18 straight through"
+        case .indicatorNotFound: return "Raycast's dictation indicator not found; F18 not held"
         }
     }
 }
@@ -348,6 +334,7 @@ extension DictationKeyState {
         case .needsPermission: return "F18: goes straight to Raycast (needs Accessibility)"
         case .notResponding: return "F18: goes straight to Raycast (Raycast didn't respond)"
         case .failed: return "F18: goes straight to Raycast (couldn't watch the key)"
+        case .indicatorNotFound: return "F18: goes straight to Raycast (can't see Raycast's dictation indicator)"
         }
     }
 }
@@ -381,36 +368,69 @@ enum BusyCaption {
     }
 }
 
-/// Whether an app reads the virtual mic, as the F18 tap sees it inside its callback (1.4.1).
-/// The main thread stores macOS's answer each time it evaluates who needs the mic (every listener
-/// event, and every 2 s while the virtual mic runs). The driver's own count is not used: live on
-/// 15 Dec it read 0 while Raycast was listening (and earlier stuck at 1). Right after a start is
-/// passed the answer is "listening" for `optimisticSeconds` (Raycast is about to open the mic),
-/// so the next press is treated as a stop even if the main thread hasn't seen Raycast yet; a
-/// wrong "listening" costs only the background check's ~20 ms before F18 is sent.
-struct ListenerCache {
-    static let optimisticSeconds: TimeInterval = 4
+/// Raycast's dictation indicator, the ground truth for "dictating" (1.4.2, Caleb 15 Dec 2026).
+/// Raycast reads the virtual mic for a minute or more around a dictation, so "an app reads the
+/// mic" can't tell dictating from not (1.4.1's check tripped wrongly live). While Raycast dictates
+/// it shows one small on-screen window at window layer 101: 120 x 36 pt, briefly 10 x 10 as it
+/// appears (sampled live 15 Dec: up 13:58:34.237, gone 13:58:40.532 after F18).
+/// RaycastHUDWatcher polls the on-screen window list (owner, layer, size only; no titles or
+/// content) 10 times a second, only while an app reads the virtual mic, and feeds `observe`.
+struct RaycastHUD {
+    static let bundleID = "com.raycast.macos"
+    static let ownerName = "Raycast"
+    static let layer = 101
+    static let maxHeight = 80.0
+    /// A sighting older than this (polls stopped or fell behind) is "not known".
+    static let staleAfter: TimeInterval = 0.5
+    /// After a passed start, "dictating" until the indicator appears, at most this long.
+    static let optimisticSeconds: TimeInterval = 1.0
+    /// Starts passed with no indicator ever seen before F18 stops being held.
+    static let startsBeforeGivingUp = 3
 
-    private var listening = false
+    /// One on-screen window: is it Raycast's dictation indicator? By owner process id when
+    /// Raycast's ids are known (`raycastPIDs` non-empty), else by owner name.
+    static func isIndicator(ownerPID: Int32, ownerName: String?, layer: Int, height: Double,
+                            raycastPIDs: Set<Int32>) -> Bool {
+        guard layer == Self.layer, height > 0, height < maxHeight else { return false }
+        return raycastPIDs.isEmpty ? ownerName == Self.ownerName : raycastPIDs.contains(ownerPID)
+    }
+
+    private var visible = false
+    private var seenAt: TimeInterval?
     private var optimisticUntil: TimeInterval?
+    private(set) var everSeen = false
+    private(set) var startsWithoutSighting = 0
 
-    /// The main thread's latest answer. A real "listening" ends the optimistic window, so a
-    /// later "nobody" (Raycast stopped) counts at once.
-    mutating func set(listening: Bool) {
-        self.listening = listening
-        if listening { optimisticUntil = nil }
+    /// One poll's answer.
+    mutating func observe(visible: Bool, now: TimeInterval) {
+        self.visible = visible
+        seenAt = now
+        if visible {
+            everSeen = true
+            optimisticUntil = nil
+        }
     }
 
-    /// A start was just passed through.
-    mutating func markStarting(now: TimeInterval) {
+    /// A start was just passed through: Raycast is about to show its indicator.
+    mutating func startPassed(now: TimeInterval) {
         optimisticUntil = now + Self.optimisticSeconds
+        if !everSeen { startsWithoutSighting += 1 }
     }
 
-    func value(now: TimeInterval) -> Bool {
-        if listening { return true }
-        if let until = optimisticUntil, now < until { return true }
-        return false
+    /// The indicator is up, by a fresh poll; nil when not known (no poll, or a stale one).
+    func indicatorVisible(now: TimeInterval) -> Bool? {
+        guard let seenAt, now - seenAt <= Self.staleAfter else { return nil }
+        return visible
     }
+
+    /// The tap's "is this press a stop?": a fresh sighting, or a start passed under a second ago.
+    func dictating(now: TimeInterval) -> Bool {
+        if let until = optimisticUntil, now < until { return true }
+        return indicatorVisible(now: now) == true
+    }
+
+    /// Never seen after several starts: Raycast changed, or doesn't use the virtual mic.
+    var indicatorMissing: Bool { !everSeen && startsWithoutSighting >= Self.startsBeforeGivingUp }
 }
 
 /// Where "delivered" is, in samples at 48 kHz (the output timeline's rate).

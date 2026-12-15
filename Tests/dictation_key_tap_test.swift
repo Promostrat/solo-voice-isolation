@@ -25,7 +25,8 @@ enum DictationKeyTapTest {
     final class Fake: @unchecked Sendable {
         private let lock = NSLock()
         private var _cached = true
-        private var _listening = true
+        private var _indicator: Bool? = true
+        private var _missing = false
         private var _target: DeliveryTarget? = DeliveryTarget(position: 1000, session: 3)
         private var _played: UInt64 = 0
         private var _canPost = true
@@ -36,12 +37,13 @@ enum DictationKeyTapTest {
         private(set) var posted: [CGEvent] = []
         private(set) var order: [String] = []
         private(set) var enables: [Bool] = []
-        private(set) var listenCheckThreads: [String] = []
+        private(set) var missingReports = 0
         private(set) var stops: [(HoldOutcome, Int)] = []
 
         func set(_ body: (Fake) -> Void) { lock.lock(); body(self); lock.unlock() }
         var cached: Bool { get { locked { _cached } } set { set { $0._cached = newValue } } }
-        var listening: Bool { get { locked { _listening } } set { set { $0._listening = newValue } } }
+        var indicator: Bool? { get { locked { _indicator } } set { set { $0._indicator = newValue } } }
+        var missing: Bool { get { locked { _missing } } set { set { $0._missing = newValue } } }
         var target: DeliveryTarget? { get { locked { _target } } set { set { $0._target = newValue } } }
         var played: UInt64 { get { locked { _played } } set { set { $0._played = newValue } } }
         var canPost: Bool { get { locked { _canPost } } set { set { $0._canPost = newValue } } }
@@ -53,22 +55,19 @@ enum DictationKeyTapTest {
 
         func hooks() -> DictationKeyHooks {
             DictationKeyHooks(
-                cachedListening: { [self] in locked { order.append("cached"); return _cached } },
-                appListening: { [self] in
-                    locked { listenCheckThreads.append(Thread.current.name ?? "") }
-                    usleep(20_000) // macOS's check takes tens of ms
-                    return locked { _listening }
-                },
+                dictation: { [self] in locked { order.append("cached"); return (_cached, _missing) } },
+                indicatorVisible: { [self] in locked { _indicator } },
                 pressTarget: { [self] in
                     let delay = locked { _targetDelay }
                     if delay > 0 { usleep(useconds_t(delay * 1_000_000)) }
                     return locked { order.append("target"); return _target }
                 },
                 played: { [self] session in locked { session == _target?.session ? _played : nil } },
-                // As AppController's hook: warm the mic and treat the next press as a stop.
-                prewarm: { [self] in locked { prewarms += 1; _cached = true } },
+                // As AppController's hook: warm the mic; the next press is a stop for a moment.
+                startPassed: { [self] in locked { prewarms += 1; _cached = true } },
                 stopSent: { [self] outcome, ms in locked { stops.append((outcome, ms)) } },
                 notResponding: { [self] in locked { notResponding += 1 } },
+                indicatorMissing: { [self] in locked { missingReports += 1 } },
                 log: { [self] line in locked { logs.append(line) } })
         }
 
@@ -117,7 +116,8 @@ enum DictationKeyTapTest {
         otherKeysAndStarts()
         modifiers()
         heldStop()
-        phantomListener()
+        notDictatingOrUnknown()
+        indicatorMissing()
         slowDecision()
         tapTimeouts()
         capAndAudioStopped()
@@ -141,11 +141,11 @@ enum DictationKeyTapTest {
         defer { tap.stop() }
         check(passes(tap, key(0, down: true)) && passes(tap, key(80, down: true)), "other keys pass")
         check(f.locked { f.order.isEmpty }, "other keys read nothing")
-        // Start: the cached answer says nobody listens: passes at once, warms the mic, no macOS check.
+        // Start: Raycast's indicator isn't up: passes at once and warms the mic.
         f.cached = false
         check(passes(tap, key(f18, down: true, flags: .maskSecondaryFn)), "start passes")
         check(f.snapshot().prewarms == 1, "start warmed the mic")
-        check(f.snapshot().logs.last == "F18 passed through: no app listening", "start logged")
+        check(f.snapshot().logs.last == "F18 passed through: Raycast not dictating", "start logged")
         // The press position is read before the cached answer (the press is "now").
         check(f.locked { f.order } == ["target", "cached"], "target read first: \(f.locked { f.order })")
         // The fake's warm-up hook marks the app as about to listen (as AppController's does;
@@ -153,7 +153,6 @@ enum DictationKeyTapTest {
         check(passes(tap, key(f18, down: true, repeating: true)), "repeat of a passed start passes")
         check(passes(tap, key(f18, down: false)), "start release passes")
         usleep(50_000)
-        check(f.locked { f.listenCheckThreads.isEmpty }, "no macOS check on a start")
         check(f.snapshot().posted.isEmpty, "nothing posted on a start")
         // Optimistic after the start (1.4.1): the next press is a stop, held.
         check(!passes(tap, key(f18, down: true)), "the press after a start is held as a stop")
@@ -183,8 +182,6 @@ enum DictationKeyTapTest {
         check(!passes(tap, key(f18, down: false)), "its release swallowed")
         waitUntil(0.15) { !f.snapshot().posted.isEmpty }
         check(f.snapshot().posted.isEmpty, "nothing sent before the audio is delivered")
-        check(f.locked { !f.listenCheckThreads.isEmpty && !f.listenCheckThreads.contains("VoiceIsolator.F18Tap") },
-              "macOS's check ran, off the tap thread: \(f.locked { f.listenCheckThreads })")
         check(f.snapshot().prewarms == 0, "a stop never warms the mic")
         f.played = 1000
         waitUntil(1) { f.snapshot().posted.count >= 2 }
@@ -207,25 +204,37 @@ enum DictationKeyTapTest {
         check(stops.count == 1 && stops.first?.0 == .delivered && (stops.first?.1 ?? -1) >= 0, "panel told of the held stop: \(stops)")
     }
 
-    /// Stale "listening" (Raycast already stopped, or a phantom): macOS says nobody reads, so it
-    /// was a start: swallowed, then sent within tens of ms.
-    static func phantomListener() {
+    /// Indicator not up, or not known (stale or never polled): F18 passes at once, never held.
+    static func notDictatingOrUnknown() {
         let f = Fake()
-        f.listening = false
+        f.cached = false // RaycastHUD.dictating is false for "absent" and for "unknown"
+        f.played = 1000
         let tap = started(f)
         defer { tap.stop() }
-        let t0 = Date()
-        check(!passes(tap, key(f18, down: true)), "swallowed until macOS answers")
-        waitUntil(1) { f.snapshot().posted.count >= 2 }
-        let waited = Date().timeIntervalSince(t0)
-        check(f.snapshot().posted.count == 2, "start sent: \(f.snapshot().posted.count)")
-        check(waited < 0.1, "sent right after the check (~20 ms here): \(waited) s")
-        check(f.locked { f.stops.isEmpty }, "a start isn't shown as a held stop")
+        check(passes(tap, key(f18, down: true)), "passes at once")
+        check(passes(tap, key(f18, down: false)), "its release passes")
+        usleep(100_000)
+        check(f.snapshot().posted.isEmpty, "nothing held or sent")
         check(f.snapshot().prewarms == 1, "a start warms the mic")
-        check(f.snapshot().logs.last?.hasPrefix("F18 start sent after") == true, "logged: \(f.snapshot().logs)")
-        check(!passes(tap, key(f18, down: false)), "its release swallowed (its pair was sent)")
-        usleep(1_700_000)
-        check(f.snapshot().notResponding == 0, "a start isn't checked afterwards")
+    }
+
+    /// Raycast's indicator never seen after several starts: F18 passes, said once.
+    static func indicatorMissing() {
+        let f = Fake()
+        f.missing = true
+        f.played = 1000
+        let tap = started(f)
+        defer { tap.stop() }
+        check(passes(tap, key(f18, down: true)), "indicator missing: passes even if 'dictating'")
+        check(passes(tap, key(f18, down: false)), "release passes")
+        usleep(350_000)
+        check(passes(tap, key(f18, down: true)), "again")
+        _ = passes(tap, key(f18, down: false))
+        usleep(100_000)
+        check(f.snapshot().posted.isEmpty, "nothing held")
+        check(f.locked { f.missingReports } == 1, "reported to the app once")
+        check(f.snapshot().logs.filter { $0 == "Raycast's dictation indicator not found; F18 not held" }.count == 1, "logged once")
+        check(f.snapshot().prewarms == 2, "still warms the mic")
     }
 
     /// I1: a decision slower than 300 ms (macOS may have passed the key already) never holds.
@@ -288,6 +297,7 @@ enum DictationKeyTapTest {
         waitUntil(0.5) { f.snapshot().posted.count >= before + 2 }
         check(f.snapshot().posted.count == before + 2, "sent when the audio stopped")
         check(f.snapshot().logs.contains { $0.hasSuffix("(audio stopped)") }, "logged")
+        check(f.locked { f.stops.map(\.0) } == [.capReached], "the panel hears of the capped stop only, not the audio-stopped send")
         _ = passes(tap, key(f18, down: false))
         // No positions: passes (never swallowed without a sure send).
         f.target = nil
@@ -296,8 +306,8 @@ enum DictationKeyTapTest {
         check(f.snapshot().logs.last == "F18 passed through: audio not running", "logged")
     }
 
-    /// I2: the app still listens 1.5 s after our stop: pass-through from then on. An untagged F18
-    /// right after our own passes (a re-poster can't make us loop).
+    /// Raycast's indicator still up 1.5 s after our stop: pass-through from then on. Gone, or not
+    /// known: nothing changes. An untagged F18 right after our own passes (no loop).
     static func verificationAndEcho() {
         let f = Fake()
         f.played = 1000
@@ -308,28 +318,29 @@ enum DictationKeyTapTest {
         check(passes(tap, key(f18, down: true)), "an untagged F18 right after ours passes (echo)")
         check(passes(tap, key(f18, down: false)), "its release passes")
         waitUntil(2.5) { f.snapshot().notResponding > 0 }
-        check(f.snapshot().notResponding == 1, "still listening after our stop: reported")
-        check(f.snapshot().logs.contains("F18 sent but the app kept listening: passing F18 straight through from now on"), "logged")
+        check(f.snapshot().notResponding == 1, "indicator still up after our stop: reported")
+        check(f.snapshot().logs.contains("F18 sent but Raycast's dictation indicator is still up: passing F18 straight through from now on"), "logged")
         let posted = f.snapshot().posted.count
         check(passes(tap, key(f18, down: true)), "F18 passes from now on")
         check(passes(tap, key(f18, down: false)), "and its release")
         usleep(100_000)
         check(f.snapshot().posted.count == posted, "nothing held or sent any more")
 
-        // The app stopped listening after our stop: all good.
-        let g = Fake()
-        g.played = 1000
-        let tap2 = started(g)
-        defer { tap2.stop() }
-        check(!passes(tap2, key(f18, down: true)), "stop swallowed")
-        waitUntil(1) { g.snapshot().posted.count >= 2 }
-        g.listening = false
-        usleep(1_800_000)
-        check(g.snapshot().notResponding == 0, "stopped listening: no switch")
-        g.listening = true
-        g.cached = true
-        usleep(100_000)
-        check(!passes(tap2, key(f18, down: true)), "still holding stops")
+        // The indicator went away (Raycast stopped, while still reading the mic): all good.
+        // And when it isn't known (polling stopped): never trips.
+        for (name, after): (String, Bool?) in [("gone", false), ("unknown", nil)] {
+            let g = Fake()
+            g.played = 1000
+            let tap2 = started(g)
+            check(!passes(tap2, key(f18, down: true)), "\(name): stop swallowed")
+            waitUntil(1) { g.snapshot().posted.count >= 2 }
+            g.indicator = after
+            usleep(1_800_000)
+            check(g.snapshot().notResponding == 0, "\(name): no switch")
+            g.cached = true
+            check(!passes(tap2, key(f18, down: true)), "\(name): still holding stops")
+            tap2.stop()
+        }
     }
 
     /// M4: Escape during a hold: the held F18 first, then the Escape.
