@@ -4,7 +4,7 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream except where noted (heartbeat in 1.3.0, the mic name in the Solo rebrand); every other change below is in the app or the scripts.
 
-## Unreleased: Solo rebrand (names, icons, installer guard)
+## 1.6.0 (15 Dec 2026): Solo rebrand (names, icons, panel and Settings look, installer guard)
 
 Caleb's decisions (docs/ideas.md, 15 Dec 2026). Only names he sees change: bundle id, executable,
 Application Support folder, driver UID and bundle, log subsystem and Swift targets stay as they were,
@@ -15,13 +15,21 @@ so permissions, settings and voice training carry over.
   only; the app finds it by UID). README title "Solo - Voice Isolation Utility", upstream credit kept.
 - **Installers:** install, release install and uninstall remove `Mac Voice Isolator.app` and
   `Voice Isolator.app`, install `Solo.app`, and quit the app by bundle id (only if it's running).
-- **Installer guard:** `VoiceIsolator --raycast-dictating` (exit 0 not dictating, 1 dictating,
+- **Installer guard:** `VoiceIsolator --raycast-dictating` (exit 0 not dictating, 3 dictating,
   2 couldn't tell) answers with the F18 tail-saver's own rule (`RaycastHUD.isIndicator`) before any
   driver ping or UI. All three scripts ask it right after the password prompt and before anything
   changes, and refuse on anything but 0 (a binary without the flag, or a check taking over 10 s,
   also refuses). Test: `Tests/raycast_dictating_test.swift`.
-- **Launch at login:** re-registered once at the app's new location when it is on and the app has
-  moved (recorded path differs), so the rename can't leave it pointing at the deleted bundle.
+- **Launch at login:** moved to the app's new location only when it is on, the recorded copy no longer
+  exists and the app runs from /Applications (`LoginItemMove.swift`, `Tests/login_item_move_test.swift`).
+- **Installers refuse** to touch a `/Applications/Solo.app` that isn't ours (other bundle id), and re-check
+  Raycast right before restarting audio and before quitting the app (`scripts/raycast-guard.sh`,
+  `Tests/raycast_guard_test.sh`).
+- **Panel and Settings look** (option 1, native macOS + Solo green): grouped cards with row icons, explanations
+  behind an "i", warnings inline; "Only my voice" is one row with a pill (its modes, Off, Retrain my voice…) or
+  "Train my voice" on an untrained mic (Caleb's ruling); Background noise a switch; a cog for Settings; "Solo -
+  Voice Isolation Utility" and About Solo in Settings. Off-screen renders via `--render-ui <dir>`
+  (`UIRender.swift`, never starts audio, the driver ping or a window); `docs/design/renders/chunk2/`.
 - **Icons:** app icon 1C redrawn as vector CoreGraphics (`tools/make_icon.swift`, replaces
   `make_icon.py`), simplified at 16 and 32 px; Solo green `#0EF9BE`. Menu bar glyph drawn in code
   (`MenuBarIcon.swift`), three variants behind one constant (default wave in a circle), template,
