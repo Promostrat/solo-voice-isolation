@@ -1588,21 +1588,16 @@ final class AppController: ObservableObject {
     /// True while the launch check below updates the toggle (so its didSet doesn't register again).
     private var syncingLoginItem = false
 
-    /// Re-register when the app moved (Solo rebrand: "Mac Voice Isolator.app" became "Solo.app",
-    /// installed by delete-and-copy). The login item can still read "on" while it points at the
-    /// old, deleted bundle; registering again from here makes it open this copy. Only when it's
-    /// on, once per new location (and once on the first launch of a build that records the
-    /// location). Never turns it on.
-    static func loginItemNeedsMove(enabled: Bool, registeredPath: String?, currentPath: String) -> Bool {
-        enabled && registeredPath != currentPath
-    }
-
+    /// Re-register when the app moved and the old copy is gone (rule in LoginItemMove: on, the
+    /// recorded copy unknown or deleted, this copy in /Applications). Registering again from
+    /// here makes the login item open this copy. Never turns it on.
     private func moveLoginItemIfRelocated() {
         let service = SMAppService.mainApp
         let here = Bundle.main.bundlePath
-        guard Self.loginItemNeedsMove(enabled: service.status == .enabled,
+        guard LoginItemMove.needsMove(enabled: service.status == .enabled,
                                       registeredPath: defaults.string(forKey: Self.loginItemPathKey),
-                                      currentPath: here) else { return }
+                                      currentPath: here,
+                                      pathExists: { FileManager.default.fileExists(atPath: $0) }) else { return }
         try? service.unregister() // the old entry; an error here only means there was none to remove
         do {
             try service.register()

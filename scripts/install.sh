@@ -5,50 +5,40 @@ cd "$(dirname "$0")/.."
 
 DRIVER="build/driver/VoiceIsolator.driver"
 APP="build/Solo.app"
+BIN="$APP/Contents/MacOS/VoiceIsolator"
+
+# Shared guards (scripts/raycast-guard.sh): never replace another app called Solo, and never cut
+# off a dictation. Raycast is asked again right before each step that would cut one off.
+[[ -f scripts/raycast-guard.sh ]] || { echo "scripts/raycast-guard.sh is missing; nothing was changed." >&2; exit 1; }
+source scripts/raycast-guard.sh
+refuse_if_other_app "/Applications/Solo.app"
+
 if [[ ! -d "$DRIVER" || ! -d "$APP" ]]; then
   scripts/build.sh
 fi
 
-# Never cut off a dictation: restarting the audio system or quitting the app while Raycast
-# dictates would lose his words. The app binary answers with the same rule its F18 tail-saver
-# uses (Raycast's on-screen indicator): exit 0 not dictating, 1 dictating, anything else
-# couldn't tell. Anything but 0 stops the install before anything is changed.
-raycast_guard() {
-  local bin="$1/Contents/MacOS/VoiceIsolator" code=0
-  if [[ ! -x "$bin" ]] || ! LC_ALL=C grep -qaF -- "--raycast-dictating" "$bin"; then
-    echo "Can't check whether Raycast is dictating (this build has no check), so nothing was changed." >&2
-    echo "Rebuild with scripts/build.sh, then run this again." >&2
-    exit 1
-  fi
-  # At most 10 s (a hung check counts as "couldn't tell").
-  perl -e 'alarm shift; exec @ARGV or exit 127' 10 "$bin" --raycast-dictating >/dev/null 2>&1 || code=$?
-  case "$code" in
-    0) ;;
-    1) echo "Raycast is dictating; try again when it finishes." >&2; exit 1 ;;
-    *) echo "Couldn't check whether Raycast is dictating, so nothing was changed; try again when it finishes." >&2; exit 1 ;;
-  esac
-}
-
 echo "==> Admin password (for the driver in /Library/Audio/Plug-Ins/HAL)"
 sudo -v
-raycast_guard "$APP"
+raycast_guard "$BIN" "Nothing was changed."
 
 echo "==> Installing driver to /Library/Audio/Plug-Ins/HAL"
 sudo rm -rf /Library/Audio/Plug-Ins/HAL/VoiceIsolator.driver
 sudo cp -R "$DRIVER" /Library/Audio/Plug-Ins/HAL/
 sudo chown -R root:wheel /Library/Audio/Plug-Ins/HAL/VoiceIsolator.driver
 echo "==> Restarting the audio system (sound drops out for a second)"
+raycast_guard "$BIN" "The new driver is copied but not loaded yet (the audio system wasn't restarted), and the app wasn't replaced."
 sudo killall coreaudiod || true
 sleep 2
 
 echo "==> Installing app to /Applications"
-# By bundle id (every name the app has had), only if it's running so nothing is launched.
+# Quit by bundle id (every name the app has had), only if it's running so nothing is launched.
+raycast_guard "$BIN" "Driver updated, app not replaced."
 osascript -e 'if application id "agency.prompt-digital.VoiceIsolator" is running then tell application id "agency.prompt-digital.VoiceIsolator" to quit' >/dev/null 2>&1 || true
 osascript -e 'quit app "Mac Voice Isolator"' >/dev/null 2>&1 || true
 osascript -e 'quit app "Voice Isolator"' >/dev/null 2>&1 || true
 rm -rf "/Applications/Voice Isolator.app"       # name used before v1.0
 rm -rf "/Applications/Mac Voice Isolator.app"   # name used before Solo
-rm -rf "/Applications/Solo.app"
+rm -rf "/Applications/Solo.app"                 # only ever this app (checked at the top)
 cp -R "$APP" /Applications/
 open "/Applications/Solo.app"
 

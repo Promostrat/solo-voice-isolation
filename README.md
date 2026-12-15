@@ -74,14 +74,26 @@ Then:
 To remove everything: `scripts/uninstall.sh`.
 
 The install and uninstall scripts refuse to run while Raycast is dictating (they would restart
-the audio system and quit the app mid-dictation): "Raycast is dictating; try again when it
-finishes". They ask the app binary (`VoiceIsolator --raycast-dictating`: exit 0 not dictating,
-1 dictating, 2 couldn't tell) and also refuse when it can't tell.
+the audio system and quit the app mid-dictation): "Raycast is dictating. Nothing was changed.
+Run this again when Raycast finishes." They ask the app binary (`VoiceIsolator
+--raycast-dictating`: exit 0 not dictating, 3 dictating, anything else couldn't tell) and also
+refuse when it can't tell, when it hangs for 10 s, or when the app has no such check. The
+installers ask again right before restarting the audio system and right before quitting the
+app; if Raycast started dictating in between, they stop there and say what's already done
+(for example "Driver updated, app not replaced."). The shared check is
+`scripts/raycast-guard.sh` (the release zip carries it beside the scripts).
+
+They also refuse when `/Applications/Solo.app` is a different app (another vendor's Solo):
+"/Applications/Solo.app is another app; nothing was changed."
 
 Renamed from Mac Voice Isolator: the installers remove `Mac Voice Isolator.app` and install
-`Solo.app`. Bundle id, settings, voice training and permissions carry over (only the visible
-names changed). The virtual mic's name changes, so pick **Solo Microphone (Isolated)** again
-in Raycast and your call apps.
+`Solo.app`. Bundle id, settings and voice training carry over (only the visible names
+changed). Microphone and Accessibility permissions carry over when the new app is signed with
+the same certificate as the old one (builds signed with the certificate named in
+`.signing-identity` are); ad-hoc signed builds, including the downloaded releases, may ask for
+them again. Launch at login
+follows the app to `/Applications/Solo.app` once the old copy is gone. The virtual mic's name
+changes, so pick **Solo Microphone (Isolated)** again in Raycast and your call apps.
 
 ## Settings
 

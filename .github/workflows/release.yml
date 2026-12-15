@@ -36,6 +36,7 @@ jobs:
           cp -R build/driver/VoiceIsolator.driver "dist/$PKG/"
           cp scripts/install-release.sh "dist/$PKG/install.sh"
           cp scripts/uninstall.sh "dist/$PKG/uninstall.sh"
+          cp scripts/raycast-guard.sh "dist/$PKG/raycast-guard.sh"   # sourced by both scripts
           cp LICENSE THIRD_PARTY_NOTICES.md "dist/$PKG/"
           chmod +x "dist/$PKG/"*.sh
           (cd dist && ditto -c -k --keepParent "$PKG" "$PKG.zip")

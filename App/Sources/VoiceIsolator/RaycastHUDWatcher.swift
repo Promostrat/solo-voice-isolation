@@ -133,8 +133,10 @@ final class RaycastHUDWatcher: @unchecked Sendable {
 /// app binary, before they quit or replace anything, whether Raycast is dictating right now, so
 /// an install never cuts off a dictation. Runs instead of the app (checked first thing at launch,
 /// before the driver ping, any audio, window or menu bar item), prints one line and exits:
-/// 0 not dictating, 1 dictating, 2 couldn't tell (the scripts refuse on anything but 0).
-/// One look at the on-screen window list with the tap's own rule (`RaycastHUD.isIndicator`).
+/// 0 not dictating, 3 dictating, 2 couldn't tell (scripts/raycast-guard.sh refuses on anything
+/// but 0, so a crash, a kill or a failed exec also refuses; 3 rather than 1 so "dictating" can't
+/// be mistaken for a generic failure). One look at the on-screen window list with the tap's own
+/// rule (`RaycastHUD.isIndicator`).
 enum RaycastDictatingCheck {
     static let flag = "--raycast-dictating"
 
@@ -143,7 +145,7 @@ enum RaycastDictatingCheck {
         var exitCode: Int32 {
             switch self {
             case .notDictating: return 0
-            case .dictating: return 1
+            case .dictating: return 3
             case .unknown: return 2
             }
         }
@@ -151,23 +153,38 @@ enum RaycastDictatingCheck {
 
     static func isAsked(_ args: [String]) -> Bool { args.dropFirst().contains(flag) }
 
-    /// The answer for one window list; nil (unreadable) is "couldn't tell", never "not dictating".
+    /// The answer for one window list. Unreadable (nil) or empty is "couldn't tell", never "not
+    /// dictating": a logged-in session always has on-screen windows (menu bar, Dock), so an empty
+    /// list means the window server didn't really answer.
     static func answer(windowList: [[String: Any]]?, raycastPIDs: Set<Int32>) -> Answer {
-        guard let windowList else { return .unknown }
+        guard let windowList, !windowList.isEmpty else { return .unknown }
         return RaycastHUDWatcher.indicatorPresent(in: RaycastHUDWatcher.screenWindows(windowList),
                                                   raycastPIDs: raycastPIDs) ? .dictating : .notDictating
     }
 
+    /// What the check reads: the on-screen window list and Raycast's process ids. Production
+    /// passes `.live`; tests hand in their own (Tests/raycast_dictating_test.swift).
+    struct Inputs {
+        var windowList: () -> [[String: Any]]?
+        var raycastPIDs: () -> Set<Int32>
+        /// Where the one-line answer goes (standard output in production).
+        var say: (String) -> Void = { print($0) }
+        static var live: Inputs {
+            Inputs(windowList: RaycastHUDWatcher.onScreenWindowList, raycastPIDs: {
+                Set(NSRunningApplication.runningApplications(withBundleIdentifier: RaycastHUD.bundleID)
+                    .map(\.processIdentifier))
+            })
+        }
+    }
+
     /// nil when not asked; otherwise the exit code, after one line on standard output.
-    static func runIfAsked(_ args: [String]) -> Int32? {
+    static func runIfAsked(_ args: [String], inputs: Inputs = .live) -> Int32? {
         guard isAsked(args) else { return nil }
-        let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: RaycastHUD.bundleID)
-            .map(\.processIdentifier))
-        let a = answer(windowList: RaycastHUDWatcher.onScreenWindowList(), raycastPIDs: pids)
+        let a = answer(windowList: inputs.windowList(), raycastPIDs: inputs.raycastPIDs())
         switch a {
-        case .notDictating: print("Raycast is not dictating.")
-        case .dictating: print("Raycast is dictating.")
-        case .unknown: print("Couldn't tell whether Raycast is dictating (the window list can't be read).")
+        case .notDictating: inputs.say("Raycast is not dictating.")
+        case .dictating: inputs.say("Raycast is dictating.")
+        case .unknown: inputs.say("Couldn't tell whether Raycast is dictating (the window list can't be read or is empty).")
         }
         return a.exitCode
     }
