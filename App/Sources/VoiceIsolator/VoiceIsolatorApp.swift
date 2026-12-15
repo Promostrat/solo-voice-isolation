@@ -38,34 +38,6 @@ struct VoiceIsolatorApp: App {
     }
 }
 
-/// SwiftUI draws a plain SF Symbol in the menu bar noticeably smaller than other
-/// apps' icons, so render it at a fixed size like the system's own status icons.
-/// (Promostrat fork.)
-struct MenuBarIcon: View {
-    let state: MenuBarIconState
-    static let pointSize: CGFloat = 16
-
-    var body: some View {
-        if let image = Self.render(state) {
-            Image(nsImage: image)
-        } else {
-            Image(systemName: state.name)
-        }
-    }
-
-    static func render(_ state: MenuBarIconState) -> NSImage? {
-        var config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
-        if state.alert {
-            // Same icon, drawn red, so it's clear which app needs attention.
-            config = config.applying(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
-        }
-        let image = NSImage(systemSymbolName: state.name, accessibilityDescription: "Mac Voice Isolator")?
-            .withSymbolConfiguration(config)
-        image?.isTemplate = !state.alert
-        return image
-    }
-}
-
 /// The enrollment window is opened by hand (not as a SwiftUI scene) so it never
 /// pops up on its own when the app launches.
 @MainActor

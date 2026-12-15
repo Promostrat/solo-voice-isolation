@@ -30,9 +30,9 @@ jobs:
       - name: Package
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          PKG="MacVoiceIsolator-${VERSION}-macOS-arm64"
+          PKG="Solo-${VERSION}-macOS-arm64"
           mkdir -p "dist/$PKG"
-          cp -R "build/Mac Voice Isolator.app" "dist/$PKG/"
+          cp -R "build/Solo.app" "dist/$PKG/"
           cp -R build/driver/VoiceIsolator.driver "dist/$PKG/"
           cp scripts/install-release.sh "dist/$PKG/install.sh"
           cp scripts/uninstall.sh "dist/$PKG/uninstall.sh"
@@ -46,7 +46,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" "$ZIP" \
-            --title "Mac Voice Isolator $GITHUB_REF_NAME" \
+            --title "Solo $GITHUB_REF_NAME" \
             --notes "Apple Silicon build for macOS 13 or later.
 
           **Install:** unzip, then in Terminal run \`./install.sh\` from the unzipped folder. It asks for your password once to install the virtual microphone driver.

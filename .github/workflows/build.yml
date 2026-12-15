@@ -39,7 +39,7 @@ jobs:
 
       - name: Check bundles
         run: |
-          codesign --verify --verbose "build/Mac Voice Isolator.app"
+          codesign --verify --verbose "build/Solo.app"
           codesign --verify --verbose build/driver/VoiceIsolator.driver
-          file "build/Mac Voice Isolator.app/Contents/MacOS/VoiceIsolator"
+          file "build/Solo.app/Contents/MacOS/VoiceIsolator"
           file build/driver/VoiceIsolator.driver/Contents/MacOS/VoiceIsolator

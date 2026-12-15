@@ -165,7 +165,7 @@ final class AppController: ObservableObject {
     private var terminateObserver: NSObjectProtocol?
 
     @Published var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled {
-        didSet { setLaunchAtLogin(launchAtLogin) }
+        didSet { if !syncingLoginItem { setLaunchAtLogin(launchAtLogin) } }
     }
 
     /// 30 s (was 12): more windows for his voice reference and its quality check
@@ -274,6 +274,7 @@ final class AppController: ObservableObject {
             }
         }
         updateKeyTap(promptIfNeeded: holdF18, reason: "launch")
+        moveLoginItemIfRelocated()
     }
 
     /// Loads the models now, so the first dictation doesn't wait ~1 s for them.
@@ -383,7 +384,7 @@ final class AppController: ObservableObject {
 
         guard micAllowed else {
             stopAudio(reason: "microphone permission off")
-            errorText = "Microphone access is off for Mac Voice Isolator."
+            errorText = "Microphone access is off for Solo."
             Diag.error("not starting: microphone permission is off")
             return
         }
@@ -1408,7 +1409,7 @@ final class AppController: ObservableObject {
             .map { "  - \($0.micName): trained \(df.string(from: $0.trainedAt))" }
         let stats = pipeline.processor?.currentStats()
         var lines = [
-            "# Mac Voice Isolator diagnostics",
+            "# Solo diagnostics",
             "",
             "Generated \(df.string(from: Date())). Local only: no audio, no device serial numbers.",
             "",
@@ -1572,12 +1573,48 @@ final class AppController: ObservableObject {
         do {
             if on {
                 try SMAppService.mainApp.register()
+                defaults.set(Bundle.main.bundlePath, forKey: Self.loginItemPathKey)
             } else {
                 try SMAppService.mainApp.unregister()
+                defaults.removeObject(forKey: Self.loginItemPathKey)
             }
         } catch {
             errorText = "Couldn't change Launch at Login: \(error.localizedDescription)"
         }
+    }
+
+    /// Where the app was when Launch at Login was last registered.
+    static let loginItemPathKey = "launchAtLoginRegisteredPath"
+    /// True while the launch check below updates the toggle (so its didSet doesn't register again).
+    private var syncingLoginItem = false
+
+    /// Re-register when the app moved (Solo rebrand: "Mac Voice Isolator.app" became "Solo.app",
+    /// installed by delete-and-copy). The login item can still read "on" while it points at the
+    /// old, deleted bundle; registering again from here makes it open this copy. Only when it's
+    /// on, once per new location (and once on the first launch of a build that records the
+    /// location). Never turns it on.
+    static func loginItemNeedsMove(enabled: Bool, registeredPath: String?, currentPath: String) -> Bool {
+        enabled && registeredPath != currentPath
+    }
+
+    private func moveLoginItemIfRelocated() {
+        let service = SMAppService.mainApp
+        let here = Bundle.main.bundlePath
+        guard Self.loginItemNeedsMove(enabled: service.status == .enabled,
+                                      registeredPath: defaults.string(forKey: Self.loginItemPathKey),
+                                      currentPath: here) else { return }
+        try? service.unregister() // the old entry; an error here only means there was none to remove
+        do {
+            try service.register()
+            defaults.set(here, forKey: Self.loginItemPathKey)
+            Diag.note("launch at login re-registered at the app's current location")
+        } catch {
+            Diag.note("launch at login: re-registering at the app's current location failed")
+            errorText = "Launch at Login couldn't follow the move to Solo. Turn it off and on again in Settings."
+        }
+        syncingLoginItem = true
+        launchAtLogin = service.status == .enabled
+        syncingLoginItem = false
     }
 }
 

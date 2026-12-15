@@ -89,19 +89,86 @@ final class RaycastHUDWatcher: @unchecked Sendable {
 
     /// One look at the on-screen window list: owner, layer and size of each window only.
     static func indicatorOnScreen(raycastPIDs: Set<Int32>) -> Bool {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] else { return false }
-        for w in list {
-            guard let layer = w[kCGWindowLayer as String] as? Int, layer == RaycastHUD.layer else { continue }
+        guard let list = onScreenWindowList() else { return false }
+        return indicatorPresent(in: screenWindows(list), raycastPIDs: raycastPIDs)
+    }
+
+    /// The on-screen window list as macOS gives it; nil when it can't be read.
+    static func onScreenWindowList() -> [[String: Any]]? {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+    }
+
+    /// One on-screen window, as the indicator rule sees it (no title, no content).
+    struct ScreenWindow: Equatable {
+        var ownerPID: Int32
+        var ownerName: String?
+        var layer: Int
+        var height: Double
+    }
+
+    /// Owner, layer and height of each window; windows without a layer are skipped.
+    static func screenWindows(_ list: [[String: Any]]) -> [ScreenWindow] {
+        list.compactMap { w in
+            guard let layer = w[kCGWindowLayer as String] as? Int else { return nil }
             let pid = (w[kCGWindowOwnerPID as String] as? Int).map { Int32($0) } ?? -1
             let bounds = w[kCGWindowBounds as String] as? [String: Double] ?? [:]
-            if RaycastHUD.isIndicator(ownerPID: pid, ownerName: w[kCGWindowOwnerName as String] as? String,
-                                      layer: layer, height: bounds["Height"] ?? 0, raycastPIDs: raycastPIDs) {
-                return true
-            }
+            return ScreenWindow(ownerPID: pid, ownerName: w[kCGWindowOwnerName as String] as? String,
+                                layer: layer, height: bounds["Height"] ?? 0)
         }
-        return false
+    }
+
+    /// Is Raycast's dictation indicator among these windows? The rule is RaycastHUD.isIndicator,
+    /// shared by the F18 tap and the installer guard (`RaycastDictatingCheck`).
+    static func indicatorPresent(in windows: [ScreenWindow], raycastPIDs: Set<Int32>) -> Bool {
+        windows.contains {
+            RaycastHUD.isIndicator(ownerPID: $0.ownerPID, ownerName: $0.ownerName, layer: $0.layer,
+                                   height: $0.height, raycastPIDs: raycastPIDs)
+        }
     }
 
     private static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+}
+
+/// `VoiceIsolator --raycast-dictating` (Solo rebrand): the install and uninstall scripts ask the
+/// app binary, before they quit or replace anything, whether Raycast is dictating right now, so
+/// an install never cuts off a dictation. Runs instead of the app (checked first thing at launch,
+/// before the driver ping, any audio, window or menu bar item), prints one line and exits:
+/// 0 not dictating, 1 dictating, 2 couldn't tell (the scripts refuse on anything but 0).
+/// One look at the on-screen window list with the tap's own rule (`RaycastHUD.isIndicator`).
+enum RaycastDictatingCheck {
+    static let flag = "--raycast-dictating"
+
+    enum Answer: Equatable {
+        case notDictating, dictating, unknown
+        var exitCode: Int32 {
+            switch self {
+            case .notDictating: return 0
+            case .dictating: return 1
+            case .unknown: return 2
+            }
+        }
+    }
+
+    static func isAsked(_ args: [String]) -> Bool { args.dropFirst().contains(flag) }
+
+    /// The answer for one window list; nil (unreadable) is "couldn't tell", never "not dictating".
+    static func answer(windowList: [[String: Any]]?, raycastPIDs: Set<Int32>) -> Answer {
+        guard let windowList else { return .unknown }
+        return RaycastHUDWatcher.indicatorPresent(in: RaycastHUDWatcher.screenWindows(windowList),
+                                                  raycastPIDs: raycastPIDs) ? .dictating : .notDictating
+    }
+
+    /// nil when not asked; otherwise the exit code, after one line on standard output.
+    static func runIfAsked(_ args: [String]) -> Int32? {
+        guard isAsked(args) else { return nil }
+        let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: RaycastHUD.bundleID)
+            .map(\.processIdentifier))
+        let a = answer(windowList: RaycastHUDWatcher.onScreenWindowList(), raycastPIDs: pids)
+        switch a {
+        case .notDictating: print("Raycast is not dictating.")
+        case .dictating: print("Raycast is dictating.")
+        case .unknown: print("Couldn't tell whether Raycast is dictating (the window list can't be read).")
+        }
+        return a.exitCode
+    }
 }

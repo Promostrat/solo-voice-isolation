@@ -53,7 +53,7 @@ final class DriverHeartbeat {
         napActivity = ProcessInfo.processInfo.beginActivity(
             options: ProcessInfo.ActivityOptions.userInitiatedAllowingIdleSystemSleep
                 .subtracting([.suddenTerminationDisabled, .automaticTerminationDisabled]),
-            reason: "Keeps Voice Isolator Microphone visible while the app runs")
+            reason: "Keeps Solo Microphone (Isolated) visible while the app runs")
         terminateObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: nil
         ) { [weak self] _ in

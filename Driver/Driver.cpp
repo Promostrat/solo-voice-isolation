@@ -42,7 +42,7 @@ constexpr UInt32 kSampleRate = 48000;
 constexpr UInt32 kChannels = 2;
 constexpr UInt64 kRingFrames = 1 << 15; // ~0.68 s at 48 kHz, power of two.
 
-constexpr const char* kDeviceName = "Voice Isolator Microphone";
+constexpr const char* kDeviceName = "Solo Microphone (Isolated)";
 constexpr const char* kDeviceUID = "VoiceIsolatorDevice_UID";
 constexpr const char* kModelUID = "VoiceIsolatorModel_UID";
 constexpr const char* kManufacturer = "Prompt Digital";
