@@ -6,15 +6,16 @@ Last audited: v1.6.0 · 2026-12-15 · Solo rebrand session (Claude Opus 5.5, Mac
 - **What this is:** Caleb's fork of `ilirhushi/mac-voice-isolator`, renamed **Solo** in 1.6.0: a menu bar app plus
   CoreAudio virtual mic ("Solo Microphone (Isolated)") that removes other voices (VoxLock / voice gates trained on
   his voice) and noise (DPDFNet) locally. Purpose: clean input for Raycast Dictation in a shared office.
-- **State right now (15 Dec, evening):** **1.6.0 (Solo) is built, reviewed and signed, but NOT installed yet.**
-  1.5.0 ("Mac Voice Isolator") is still the installed app in daily use. The install needs Caleb's password (the
-  password request timed out while he was away). Install: `scripts/install.sh` from the main checkout. It checks
-  Raycast before each step. Before installing, run `scripts/build.sh` and check `build/Solo.app` says 1.6.0 and is
-  signed "Developer ID Application ... (8T84HY9QHF)".
-  - **After the install, check:** `pgrep -lf VoiceIsolator` shows only `/Applications/Solo.app/...`; the diagnostics
-    log (`~/Library/Application Support/VoiceIsolator/diagnostics.log`) has "launch at login re-registered" and no
-    "failed"; mic and Accessibility still allowed (Settings shows "Allowed"); Caleb re-picks "Solo Microphone
-    (Isolated)" in Raycast if needed; the real panel looks like the renders (Caleb's eyes or his screenshot only).
+- **State right now (15 Dec, 23:13):** **Solo 1.6.0 installed** on the MacBook Pro (`/Applications/Solo.app`, old
+  app removed, driver reinstalled, "Solo Microphone (Isolated)" present). Log after launch: training and both other
+  voices carried over, F18 hold on (Accessibility kept), launch at login re-registered at the new location. At
+  install the Hollyland was not connected, so the app is on the MacBook mic with the red "not trained" warning.
+  - **Still to check with Caleb:** Raycast shows "Solo Microphone (Isolated)" (re-pick if not); the real panel and
+    menu bar icon look like the renders (his eyes or screenshot only); a dictation on the Hollyland works.
+  - **Not pushed:** 13 commits ahead of origin; GitHub SSH said "Permission denied (publickey)" (1Password locked
+    or key not loaded); Caleb said leave it for now. Push at the next session.
+  - Installing from a session (no terminal): sudo needs a `sudo` shim on PATH that runs `/usr/bin/sudo -A` plus
+    `SUDO_ASKPASS` reading the password file; plain `sudo -S` or `SUDO_ASKPASS` alone fail.
   - His settings carried from 1.5.0: Hollyland gain 5, mono, NC off; training "fair", threshold 0.43; one colleague
     in use as an other voice, the desk colleague's recording poor and unused (names only in the app's local data).
   - **F18 tail-saver** and gate settings as in 1.5.0 (onset 9 dB, veto margin -0.05, lapse after 2 vetoed windows,
@@ -26,10 +27,9 @@ Last audited: v1.6.0 · 2026-12-15 · Solo rebrand session (Claude Opus 5.5, Mac
   row (modes, Off, Retrain, or "Train my voice" on an untrained mic); installers refuse while Raycast dictates
   (`scripts/raycast-guard.sh`) and refuse to touch another vendor's `Solo.app`. Renders: `docs/design/renders/`.
   Name clash check: GitHub app brumm/Solo shares the name; Caleb kept Solo.
-- **Permissions in force (Caleb, 15 Dec; lapse once Solo is installed and checked):** install 1.6.0 with his
-  password; never quit or replace the installed app while Raycast's dictation indicator shows; builders never show
+- **Permissions in force (Caleb, 15 Dec; lapse once Solo is installed and checked):** never quit or replace the installed app while Raycast's dictation indicator shows; builders never show
   windows or menu bar items on screen (off-screen renders via `--render-ui <dir>` only).
-- **Waiting on Caleb:** the password for the install; then his look at the real panel. Optional: re-record the desk
+- **Waiting on Caleb:** his look at the real panel and Raycast's mic; unlocking GitHub SSH for the push. Optional: re-record the desk
   colleague; whether to add "Off" to the "Only my voice" row on an untrained mic (today only training, switching
   mics or turning Solo off clears the red warning there).
 
@@ -70,7 +70,7 @@ Last audited: v1.6.0 · 2026-12-15 · Solo rebrand session (Claude Opus 5.5, Mac
 - App fixes, listed in `docs/fork/CHANGES.md`: warm models with 1 h idle drop, 4 VoxLock threads, +40 ms cushion,
   loud warnings, idle-CPU fix (31% to 0.1%), menu bar icon size, local diagnostics log, Developer ID signing option (v1.1.1)
 ### In progress
-- Solo 1.6.0 install on the MacBook Pro (built and reviewed; waits on Caleb's password)
+- Solo 1.6.0: installed 15 Dec; Caleb's on-screen check and the GitHub push remain
 ### Blocked
 - Real-voice validation — needs Caleb's enrolment and office use — since 2026-12-10
 ### Still to build
@@ -132,7 +132,7 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 ## Recent sessions
 - 2026-12-15 (evening, 1.5.0 -> 1.6.0): Solo rebrand. Name clash check; two builders in parallel (names/icons/installer,
   panel/Settings); Tier A and chunk reviews, one fix round incl. Caleb's one-row "Only my voice"; whole-branch review GO.
-  Not installed: password request timed out.
+  Installed 23:13 (third password try; sudo shim needed). Push blocked by SSH key.
 - 2026-12-15 (afternoon, 1.4.0 → 1.5.0): F18 tail-saver (three live iterations to find a reliable dictation signal);
   colleague cohort with four offline experiments on his real audio (onset, continual learning: not worth it, first
   match, overlap, turn-taking); two adversarial reviews with fix rounds; installed with both colleagues imported.
