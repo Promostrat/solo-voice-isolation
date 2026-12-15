@@ -20,6 +20,11 @@ final class AppController: ObservableObject {
     @Published var chunkMs: Int { didSet { save(); pushOptions() } }
     @Published var outputGainDB: Double { didSet { save(); pushOptions() } }
     @Published var selectedInputUID: String { didSet { save(); restart() } }
+    /// F18 tail-saver (Caleb, 15 Dec 2026, 1.4.0): hold the F18 that stops dictation until the
+    /// audio up to the press has reached the dictating app. Default on.
+    @Published var holdF18: Bool { didSet { save(); updateKeyTap(promptIfNeeded: holdF18 && !oldValue) } }
+    /// What the F18 setting is doing now (Settings shows it).
+    @Published private(set) var dictationKeyState: DictationKeyState = .off
 
     // Live state.
     @Published private(set) var inputs: [AudioDevice] = []
@@ -132,7 +137,21 @@ final class AppController: ObservableObject {
     private var previewCloseWork: DispatchWorkItem?
     /// An app listened at some point in the running session (else it was preview only).
     private var sessionHadListener = false
+    /// The session was opened by an F18 start (warm-up) rather than the panel or Settings.
+    private var sessionPrewarmed = false
     private let defaults = UserDefaults.standard
+
+    // F18 tail-saver (1.4.0).
+    private var keyTap: DictationKeyTap?
+    /// The mic is open ahead of dictation after an F18 start, for `MicDemand.prewarmSeconds`.
+    private var prewarmOn = false
+    private var prewarmWork: DispatchWorkItem?
+    /// The virtual mic and whether an app listens, for the key tap's thread.
+    private let listenerSnapshot = ListenerSnapshot()
+    private var accessibilityObserver: NSObjectProtocol?
+    /// A held F18 didn't stop the dictating app this session (review I2): F18 passes straight
+    /// through until the app is restarted.
+    private var keyHoldNotResponding = false
 
     /// Separate tiny model for the menu bar icon, so the status item only
     /// redraws when the icon itself changes (not on every meter tick).
@@ -153,6 +172,7 @@ final class AppController: ObservableObject {
             "isEnabled": true, "removeNoise": true, "onlyMyVoice": false,
             "chunkMs": 40, "outputGainDB": 0.0, "selectedInputUID": "",
             "isolationMode": IsolationMode.speakerGate.rawValue, // default since 10 Dec 2026: best on the synthetic replay
+            "holdF18": true,
         ])
         isEnabled = defaults.bool(forKey: "isEnabled")
         removeNoise = defaults.bool(forKey: "removeNoise")
@@ -161,6 +181,7 @@ final class AppController: ObservableObject {
         chunkMs = defaults.integer(forKey: "chunkMs")
         outputGainDB = defaults.double(forKey: "outputGainDB")
         selectedInputUID = defaults.string(forKey: "selectedInputUID") ?? ""
+        holdF18 = defaults.bool(forKey: "holdF18")
 
         modelsFound = models != nil
         VoiceSampleStore.migrateLegacy(toMic: selectedInputUID.isEmpty
@@ -188,6 +209,19 @@ final class AppController: ObservableObject {
         preloadModels()
         scheduleModelIdleDrop()
         Task { await requestMicAccess() }
+
+        // Accessibility granted or removed in System Settings: start or stop the F18 tap.
+        // (macOS announces changes to the list; the new state can land a moment later.)
+        accessibilityObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main
+        ) { [weak self] _ in
+            for delay in [0.3, 1.5] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    MainActor.assumeIsolated { self?.updateKeyTap(promptIfNeeded: false) }
+                }
+            }
+        }
+        updateKeyTap(promptIfNeeded: holdF18)
     }
 
     /// Loads the models now, so the first dictation doesn't wait ~1 s for them.
@@ -286,6 +320,7 @@ final class AppController: ObservableObject {
             // watcher so watchUsage registers afresh.
             usageWatcher = nil
             usageWatcherDevice = 0
+            listenerSnapshot.set(device: 0, appListening: false)
             driverInstalled = false
             errorText = PipelineError.noVirtualMic.localizedDescription
             Diag.error("not starting: virtual mic driver not found")
@@ -320,6 +355,7 @@ final class AppController: ObservableObject {
         // Keep the real microphone closed until a call app listens to the
         // virtual mic (or the voice training window, the panel or Settings needs it).
         let demand = micDemand(virtualMic: virtualMic.id)
+        listenerSnapshot.set(device: virtualMic.id, appListening: demand.appListening)
         guard demand.micNeeded else {
             stopAudio(reason: "no app using the virtual mic")
             isIdle = true
@@ -338,11 +374,13 @@ final class AppController: ObservableObject {
                                options: currentOptions, voiceSample: voiceSample,
                                collectsDictation: demand.collectsDictation)
             sessionHadListener = demand.appListening
+            sessionPrewarmed = demand.prewarm && !demand.appListening && !demand.previewOpen && !demand.enrollmentWindowOpen
             lastLoggedUsers = .none // log the listener count afresh at each session start
             setIfChanged(\.isPreviewing, demand.previewOnly)
             startMeters()
             errorText = models == nil ? "AI models are missing from the app bundle." : nil
-            Diag.note("audio started on \(input.name): only my voice \(currentOptions.onlyMyVoice ? isolationMode.title : "off"), noise filter \(removeNoise ? "on" : "off"), \(chunkMs) ms, gain \(Int(outputGainDB)) dB")
+            let margin = keyTap != nil ? pipeline.deliverySession.marginSamples.map { ", F18 delivery margin \($0 * 1000 / Processor.rate) ms" } ?? "" : ""
+            Diag.note("audio started on \(input.name)\(sessionPrewarmed ? " (F18 start: mic opened ahead of dictation)" : ""): only my voice \(currentOptions.onlyMyVoice ? isolationMode.title : "off"), noise filter \(removeNoise ? "on" : "off"), \(chunkMs) ms, gain \(Int(outputGainDB)) dB\(margin)")
         } catch {
             errorText = error.localizedDescription
             Diag.error("audio failed to start: \(error.localizedDescription)")
@@ -360,12 +398,15 @@ final class AppController: ObservableObject {
             let gate = isolating ? s.gateOpenFraction.map { ", gate open \(Int(($0 * 100).rounded()))%" } ?? "" : ""
             let peak = sessionMaxPeak > 0 ? String(format: "%.1f dBFS", 20 * log10(sessionMaxPeak)) : "silent"
             let clip = sessionClipTicks > 0 ? "yes (\(String(format: "%.1f", Double(sessionClipTicks) / MicMeter.ticksPerSecond)) s)" : "no"
-            let kind = sessionHadListener ? "" : ", preview only: no app listened, audio not kept for the replay report"
+            let kind = sessionHadListener ? ""
+                : sessionPrewarmed ? ", F18 warm-up only: no app listened, audio not kept for the replay report"
+                : ", preview only: no app listened, audio not kept for the replay report"
             Diag.note("session ended (\(reason)\(kind)): \(String(format: "%.1f", seconds)) s on \(activeInputName), first audio after \(s.firstAudioMs.map { "\($0) ms" } ?? "never"), load avg \(avg)% worst \(Int(s.maxChunkLoad * 100))%, slow chunks \(s.slowChunks), dropouts \(pipeline.underruns), \(UnfilteredNotes.summary(frames: pipeline.unfilteredFrames))\(UnfilteredNotes.extras(startupFrames: s.startupUnfilteredFrames, skips: s.backlogSkips)), overflows \(pipeline.overflows), only my voice \(mode)\(gate), mic peak \(peak), clipped \(clip)")
         }
         sessionMaxPeak = 0
         sessionClipTicks = 0
         sessionHadListener = false
+        sessionPrewarmed = false
         setIfChanged(\.isPreviewing, false)
         let processor = pipeline.processor
         let mic = pipeline.inputDevice
@@ -430,6 +471,9 @@ final class AppController: ObservableObject {
 
     /// On quit, end the session so its audio is merged, and wait for the write.
     private func saveRawAudioBeforeQuit() {
+        // A held F18 stop is sent before the audio stops (never swallowed without a send).
+        keyTap?.stop()
+        keyTap = nil
         stopAudio(reason: "app quitting")
         rawStore.queue.sync {}
     }
@@ -442,7 +486,8 @@ final class AppController: ObservableObject {
             appListening: MicDemand.appListening(virtualMicPresent: id != nil,
                                                  users: id.flatMap { AudioDevices.virtualMicUsers($0) }),
             enrollmentWindowOpen: enrollmentWindowOpen,
-            previewOpen: previewHold.isOn)
+            previewOpen: previewHold.isOn,
+            prewarm: prewarmOn)
     }
 
     private func micNeeded() -> Bool { micDemand().micNeeded }
@@ -459,6 +504,7 @@ final class AppController: ObservableObject {
 
     private func usageChanged(logListeners: Bool = true) {
         let demand = micDemand()
+        listenerSnapshot.set(device: usageWatcherDevice, appListening: demand.appListening)
         if logListeners {
             let users = AudioDevices.virtualMic().flatMap { AudioDevices.virtualMicUsers($0.id) }
             // Logged on change only: macOS's per-app input flags now also trigger this check.
@@ -485,6 +531,7 @@ final class AppController: ObservableObject {
     /// WindowVisibilityReader). Showing opens the mic at once so its meters work; hiding
     /// closes it after `PreviewHold.closeDelay` if nothing else needs it.
     func previewWindow(_ source: PreviewSource, visible: Bool) {
+        if source == .settings && visible { updateKeyTap(promptIfNeeded: false) }
         switch previewHold.set(source, visible: visible) {
         case .none:
             break
@@ -938,6 +985,7 @@ final class AppController: ObservableObject {
             "- App \(Self.appVersion), macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion), \(sysctl("hw.model")), \(sysctl("machdep.cpu.brand_string"))",
             "- Processing: \(isEnabled ? "on" : "off"); Only my voice: \(onlyMyVoice ? "on (\(isolationMode.title))" : "off"); Remove background noise: \(removeNoise ? "on" : "off")",
             "- Latency \(chunkMs) ms, output gain \(Int(outputGainDB)) dB, voice model threads \(ModelCache.voiceThreads), launch at login \(launchAtLogin ? "on" : "off")",
+            "- Hold F18 until dictation audio is delivered: \(holdF18 ? "on" : "off") (\(dictationKeyState.logText))",
             "- Chosen mic: \(selectedInputUID.isEmpty ? "System default" : (inputs.first { $0.uid == selectedInputUID }?.name ?? "not connected"))",
             "- Mics available: \(inputs.map(\.name).joined(separator: ", "))",
             "- Voice trained on:",
@@ -960,6 +1008,95 @@ final class AppController: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
+    // MARK: - F18 tail-saver (1.4.0)
+
+    /// Installs the F18 tap when the setting is on and Accessibility is allowed, removes it
+    /// otherwise (F18 then reaches Raycast directly, as before 1.4.0). `promptIfNeeded`: the
+    /// setting was just turned on (or is on at launch): ask macOS for the permission, once ever.
+    func updateKeyTap(promptIfNeeded: Bool) {
+        let trusted: Bool
+        if holdF18 && promptIfNeeded && !defaults.bool(forKey: "holdF18AccessibilityPrompted") {
+            defaults.set(true, forKey: "holdF18AccessibilityPrompted")
+            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            trusted = AXIsProcessTrustedWithOptions(options)
+            if !trusted { Diag.note("F18 key hold: asked macOS for Accessibility permission") }
+        } else {
+            trusted = AXIsProcessTrusted()
+        }
+        let state: DictationKeyState
+        if !holdF18 {
+            state = .off
+        } else if keyHoldNotResponding {
+            state = .notResponding
+        } else if !trusted {
+            state = .needsPermission
+        } else if keyTap != nil {
+            state = .active
+        } else {
+            let tap = DictationKeyTap(hooks: keyTapHooks())
+            if tap.start() {
+                keyTap = tap
+                state = .active
+            } else {
+                state = .failed
+            }
+        }
+        if state != .active, let tap = keyTap {
+            tap.stop() // sends a held stop first
+            keyTap = nil
+        }
+        if state != dictationKeyState {
+            Diag.note("F18 key hold: \(state.logText)")
+            dictationKeyState = state
+        }
+    }
+
+    func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// What the tap's thread may ask: everything here is thread-safe.
+    private func keyTapHooks() -> DictationKeyHooks {
+        let snapshot = listenerSnapshot
+        let session = pipeline.deliverySession
+        return DictationKeyHooks(
+            driverSaysListening: { snapshot.driverSaysListening() },
+            appListening: { snapshot.appListeningNow() },
+            pressTarget: { session.pressTarget() },
+            played: { session.played(session: $0) },
+            prewarm: { [weak self] in
+                Task { @MainActor in self?.prewarmMic() }
+            },
+            notResponding: { [weak self] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.keyHoldNotResponding = true
+                    self.updateKeyTap(promptIfNeeded: false) // removes the tap: F18 goes straight through
+                }
+            },
+            log: { Diag.note($0) })
+    }
+
+    /// F18 started dictation: open the real mic now rather than when the app starts reading,
+    /// so the first words aren't clipped. If no app listens within `MicDemand.prewarmSeconds`,
+    /// the normal rules close it again.
+    private func prewarmMic() {
+        prewarmOn = true
+        prewarmWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.prewarmOn = false
+                self.usageChanged(logListeners: false)
+            }
+        }
+        prewarmWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + MicDemand.prewarmSeconds, execute: work)
+        usageChanged(logListeners: false)
+    }
+
     // MARK: - Settings
 
     private func save() {
@@ -970,6 +1107,7 @@ final class AppController: ObservableObject {
         defaults.set(chunkMs, forKey: "chunkMs")
         defaults.set(outputGainDB, forKey: "outputGainDB")
         defaults.set(selectedInputUID, forKey: "selectedInputUID")
+        defaults.set(holdF18, forKey: "holdF18")
     }
 
     private func setLaunchAtLogin(_ on: Bool) {

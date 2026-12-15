@@ -79,6 +79,36 @@ To remove everything: `scripts/uninstall.sh`.
 
 The power switch at the top turns processing off; the virtual mic then passes your real mic through unchanged, so call apps keep working.
 
+### Dictation key (F18, this fork 1.4.0+)
+
+For dictation apps started and stopped with plain **F18** (Raycast here). The audio reaches the
+dictating app about half a second behind your voice, so stopping right after your last word used
+to cut it off. With **Hold F18 until dictation audio is delivered** on (Settings, default on):
+
+- **Starting** (nothing is listening to Voice Isolator Microphone): F18 goes straight through,
+  and the real mic opens at once so your first words aren't clipped.
+- **Stopping** (an app is listening): the app keeps the key back until everything you said
+  before pressing it has reached the dictating app, then sends F18 itself. Usually about half a
+  second; never more than 2 s. Pressing F18 again during that wait is ignored (the stop is
+  already on its way).
+- Cmd, Option, Control or Shift with F18, and every other key, pass through untouched. Keys you
+  type during that short wait reach apps before the delayed F18, except **Escape**: it sends the
+  held F18 at once and then the Escape, so the dictation stops (keeping its text) first.
+- If the dictating app is still listening 1.5 s after the app sent F18, the app concludes the
+  dictating app ignored it, and F18 goes straight through until you quit and reopen Mac Voice
+  Isolator (Settings shows "Raycast didn't respond to the held F18; passing F18 straight
+  through").
+- Starting also opens the real mic for 4 s even if the dictating app uses another mic, so the
+  orange mic dot can show briefly then.
+
+This needs **Accessibility** permission (System Settings > Privacy & Security > Accessibility),
+because the app has to see and hold back a key. macOS asks once; Settings shows whether it's
+allowed, with a button to that pane. The app looks only at F18 (and at Escape while it holds
+F18) and returns every other key unchanged without reading it. Without the permission, with the setting off, or whenever the app
+isn't running (quit or crashed), F18 goes straight to the dictating app as before. The
+permission belongs to the app's signature: a build signed with a different identity has to be
+allowed again.
+
 In this fork (1.3.0+) Voice Isolator Microphone only exists while the app is running: quit it (or if it crashes) and the mic disappears within a few seconds, so apps fall back to their next microphone instead of recording silence.
 
 ## Limits

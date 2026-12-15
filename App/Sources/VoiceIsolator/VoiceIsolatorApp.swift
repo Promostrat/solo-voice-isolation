@@ -290,6 +290,8 @@ struct SettingsView: View {
                     .foregroundStyle(c.cpuLoad > 0.8 ? .orange : .secondary)
             }
             Toggle("Launch at login", isOn: $c.launchAtLogin)
+            DictationKeySection(isOn: $c.holdF18, state: c.dictationKeyState,
+                                openAccessibilitySettings: c.openAccessibilitySettings)
             VoiceTrainingSection()
             ReplayReportSection()
             Section("Diagnostics") {

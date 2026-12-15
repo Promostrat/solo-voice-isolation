@@ -330,6 +330,7 @@ void vi_io_reset(vi_io *io)
     io->model_lost = 0;
     io->startup_frames = 0;
     io->primed = false;
+    io->mic_base = atomic_load_explicit(&io->in_ring->write_pos, memory_order_acquire);
 }
 
 void vi_io_set_pacing(vi_io *io, uint32_t chunk, bool fail_open)
@@ -358,6 +359,26 @@ void vi_io_set_raw_lead(vi_io *io, uint32_t lead, float gain)
 uint64_t vi_io_head(vi_io *io)
 {
     return atomic_load_explicit(&io->tl->head, memory_order_acquire);
+}
+
+uint64_t vi_io_read_pos(vi_io *io)
+{
+    return atomic_load_explicit(&io->tl->read_pos, memory_order_acquire);
+}
+
+uint64_t vi_io_mic_captured(vi_io *io)
+{
+    return (uint64_t)atomic_load_explicit(&io->in_ring->write_pos, memory_order_acquire) - io->mic_base;
+}
+
+uint32_t vi_io_raw_lead(vi_io *io)
+{
+    return atomic_load_explicit(&io->tl->raw_lead, memory_order_relaxed);
+}
+
+bool vi_io_fails_open(vi_io *io)
+{
+    return __atomic_load_n(&io->fail_open, __ATOMIC_ACQUIRE);
 }
 
 void vi_io_feed(vi_io *io, const float *x, size_t n)

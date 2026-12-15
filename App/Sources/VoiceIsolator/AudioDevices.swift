@@ -77,6 +77,33 @@ enum AudioDevices {
             ?? inputs.first
     }
 
+    /// Frames a sample spends in one direction of a device beyond our callback (F18
+    /// tail-saver, 1.4.0): its latency and safety offset in that direction, the first stream's
+    /// latency, and the I/O buffer size this app uses on it. Properties a device doesn't have
+    /// count as 0.
+    static func ioFrames(_ id: AudioDeviceID, input: Bool) -> Int {
+        let scope = input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput
+        func u32(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope) -> Int {
+            var a = AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+            var v: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            return AudioObjectGetPropertyData(obj, &a, 0, nil, &size, &v) == noErr ? Int(v) : 0
+        }
+        var total = u32(id, kAudioDevicePropertyLatency, scope)
+            + u32(id, kAudioDevicePropertySafetyOffset, scope)
+            + u32(id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal)
+        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: scope,
+                                           mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        if AudioObjectGetPropertyDataSize(id, &a, 0, nil, &size) == noErr, size >= UInt32(MemoryLayout<AudioStreamID>.size) {
+            var streams = [AudioStreamID](repeating: 0, count: Int(size) / MemoryLayout<AudioStreamID>.size)
+            if AudioObjectGetPropertyData(id, &a, 0, nil, &size, &streams) == noErr, let first = streams.first {
+                total += u32(first, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal)
+            }
+        }
+        return total
+    }
+
     private static func stringProperty(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String? {
         var address = AudioObjectPropertyAddress(
             mSelector: selector,
@@ -163,16 +190,7 @@ extension AudioDevices {
     /// Number of call apps listening to the virtual mic, or nil when the
     /// installed driver is too old to report it.
     static func virtualMicUsers(_ device: AudioDeviceID) -> Int? {
-        var address = activeUsersAddress
-        guard AudioObjectHasProperty(device, &address) else { return nil }
-        var value: Unmanaged<CFPropertyList>?
-        var size = UInt32(MemoryLayout<Unmanaged<CFPropertyList>?>.size)
-        let err = withUnsafeMutablePointer(to: &value) { ptr in
-            AudioObjectGetPropertyData(device, &address, 0, nil, &size, ptr)
-        }
-        guard err == noErr, let value else { return nil }
-        let number = value.takeRetainedValue() as? NSNumber
-        let driverCount = number?.intValue ?? 0
+        guard let driverCount = driverListenerCount(device) else { return nil }
         // Fork: the driver's count can go stale (a client that started I/O but was
         // never seen to stop left a phantom listener, which kept processing running
         // for hours). macOS 14+ can say which processes really read the device, so
@@ -187,6 +205,22 @@ extension AudioDevices {
             return real
         }
         return driverCount
+    }
+
+    /// The driver's own count of apps running I/O on the virtual mic (one property read, any
+    /// thread), or nil when the driver is too old to report it. It can stay too high (a phantom
+    /// listener) but has not been seen too low.
+    static func driverListenerCount(_ device: AudioDeviceID) -> Int? {
+        var address = activeUsersAddress
+        guard AudioObjectHasProperty(device, &address) else { return nil }
+        var value: Unmanaged<CFPropertyList>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFPropertyList>?>.size)
+        let err = withUnsafeMutablePointer(to: &value) { ptr in
+            AudioObjectGetPropertyData(device, &address, 0, nil, &size, ptr)
+        }
+        guard err == noErr, let value else { return nil }
+        let number = value.takeRetainedValue() as? NSNumber
+        return number?.intValue ?? 0
     }
 
     /// Number of other processes currently reading `device`'s input, or nil if
@@ -359,5 +393,46 @@ final class VirtualMicUsageWatcher {
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
                                                    &processListAddress, DispatchQueue.main, listBlock)
         }
+    }
+}
+
+/// The virtual mic and the main thread's latest "an app listens" answer, for the F18 tap.
+/// - `driverSaysListening` (inside the tap's callback): only the driver's count, one property
+///   read well under a millisecond. 0 means nobody (it can be too high, a phantom listener,
+///   but has not been seen too low). A driver too old to count says "maybe".
+/// - `appListeningNow` (never inside the callback): macOS's list of processes reading the virtual
+///   mic, the source AudioDevices.virtualMicUsers trusts over the driver (18 ms median, 111 ms
+///   worst over 50 reads on the MacBook Pro). The stored answer is used only where macOS can't
+///   say (before macOS 14).
+final class ListenerSnapshot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var device: AudioDeviceID = 0
+    private var listening = false
+
+    func set(device: AudioDeviceID, appListening: Bool) {
+        lock.lock()
+        self.device = device
+        listening = appListening
+        lock.unlock()
+    }
+
+    func driverSaysListening() -> Bool {
+        lock.lock()
+        let device = self.device
+        lock.unlock()
+        guard device != 0 else { return false } // no virtual mic: nobody can listen
+        return AudioDevices.driverListenerCount(device) != 0
+    }
+
+    func appListeningNow() -> Bool {
+        lock.lock()
+        let (device, cached) = (self.device, listening)
+        lock.unlock()
+        guard device != 0 else { return false } // no virtual mic: nobody can listen
+        if AudioDevices.driverListenerCount(device) == 0 { return false }
+        if #available(macOS 14.0, *), let readers = AudioDevices.processesReading(device) {
+            return MicDemand.appListening(virtualMicPresent: true, users: readers)
+        }
+        return cached
     }
 }

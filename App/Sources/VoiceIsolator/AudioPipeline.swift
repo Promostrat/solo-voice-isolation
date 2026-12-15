@@ -27,6 +27,8 @@ final class AudioPipeline {
     private(set) var inputDevice: AudioDevice?
     /// Loaded models, kept across start/stop so a new dictation starts at once.
     let modelCache = ModelCache()
+    /// The running session's positions for the F18 tail-saver (any thread).
+    let deliverySession = DeliverySession()
 
     init() {
         // ~1.3 s of headroom in the mic ring and the output timeline; at most 8192 frames per
@@ -60,6 +62,14 @@ final class AudioPipeline {
 
             try check(AudioOutputUnitStart(outputUnit!), "starting the virtual mic")
             try check(AudioOutputUnitStart(inputUnit!), "starting the microphone")
+            // F18 tail-saver: after the reader plays a sample it still has to travel through
+            // the virtual mic to the reading app, and sound at the mic at the press is still on
+            // its way in (DeliveryMath.marginSamples).
+            let margin = DeliveryMath.marginSamples(
+                micInFlightFrames: AudioDevices.ioFrames(input.id, input: true), micRate: inRate,
+                virtualOutFrames: AudioDevices.ioFrames(output.id, input: false),
+                virtualInFrames: AudioDevices.ioFrames(output.id, input: true))
+            deliverySession.begin(io: io, micRate: inRate, marginSamples: margin)
         } catch {
             stop()
             throw error
@@ -67,6 +77,7 @@ final class AudioPipeline {
     }
 
     func stop() {
+        deliverySession.end()
         if let u = inputUnit {
             AudioOutputUnitStop(u)
             AudioUnitUninitialize(u)

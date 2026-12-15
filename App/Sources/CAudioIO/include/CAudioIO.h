@@ -98,6 +98,7 @@ typedef struct vi_io {
     uint64_t startup_frames;   // raw frames played before the first processed audio (models loading)
     uint32_t feed_seq;         // odd while vi_io_feed runs (lets vi_io_model_resync read a consistent position)
     bool primed;
+    uint64_t mic_base;         // in_ring's total written at the last reset (vi_io_mic_captured)
 } vi_io;
 
 vi_io *vi_io_create(size_t in_capacity, size_t out_capacity, uint32_t max_frames_per_callback);
@@ -130,6 +131,20 @@ void vi_io_feed(vi_io *io, const float *x, size_t n);
 
 /// Mic samples fed so far (the position of the next one).
 uint64_t vi_io_head(vi_io *io);
+
+/// The next timeline position the virtual mic's reader plays: everything before it has been
+/// handed to the virtual mic (processed or raw stand-in). Any thread (F18 tail-saver, 1.4.0).
+uint64_t vi_io_read_pos(vi_io *io);
+
+/// Mic frames captured since the last reset (at the mic's rate): everything the input callback
+/// put into in_ring, whether still there, held by the feeder or fed. A press at this moment
+/// comes after all of them. Any thread (F18 tail-saver, 1.4.0).
+uint64_t vi_io_mic_captured(vi_io *io);
+
+/// The current raw lead (how far ahead of its input position a mic sample sits on the
+/// timeline) and whether the raw layer stands in (exact chains). Any thread.
+uint32_t vi_io_raw_lead(vi_io *io);
+bool vi_io_fails_open(vi_io *io);
 
 /// Processing thread: empties its queue and returns the timeline position of the next sample
 /// it will read, read consistently with the feeder (it never runs while a feed is half done).

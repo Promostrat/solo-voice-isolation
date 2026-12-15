@@ -53,6 +53,14 @@ enum MicDemandTest {
         // App alone: as before.
         let app = MicDemand(appListening: true)
         check(app.micNeeded && app.collectsDictation && !app.previewOnly, "app listening: mic on, collected")
+
+        // F18 start pressed (1.4.0): the mic opens before the app listens, collects nothing,
+        // and isn't "preview only" (the panel shouldn't say it closes with the panel).
+        let warming = MicDemand(prewarm: true)
+        check(warming.micNeeded, "F18 start opens the mic ahead of the app")
+        check(!warming.collectsDictation && !warming.previewOnly, "warm-up audio isn't dictation or preview")
+        check(MicDemand(appListening: true, prewarm: true).collectsDictation, "once the app listens it is dictation")
+        check(MicDemand.prewarmSeconds >= 2 && MicDemand.prewarmSeconds <= 5, "warm-up lasts a few seconds: \(MicDemand.prewarmSeconds)")
     }
 
     static func listenerCount() {

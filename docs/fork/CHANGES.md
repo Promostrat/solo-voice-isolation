@@ -4,6 +4,84 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream; every change below is in the app or the scripts.
 
+## 1.4.0 (15 Dec 2026): F18 dictation tail-saver
+
+Caleb's request: Raycast dictation starts and stops on plain F18, and audio reaches Raycast about
+0.5 s behind his voice (the gate's 300 ms look-ahead, the 80 ms chunk and the cushion), so
+stopping right after the last word lost the tail.
+
+- **While the app runs**, an event tap (keyDown/keyUp only, HID level, on its own thread's run
+  loop, not the main thread) sees F18 (keycode 79) first. Every other key is returned unchanged
+  before any other field is read (Escape is looked at only during a hold). Needs Accessibility
+  permission; without it no tap is installed and F18 works as before. Settings > Dictation key:
+  "Hold F18 until dictation audio is delivered" (default on) and the permission state with a
+  button to the Accessibility pane. macOS asks for the permission once, the first time the
+  setting is on (so at the first launch of 1.4.0).
+- **No audio-system calls inside the tap's callback** (it holds up every key while it runs, and
+  a slow callback gets the tap timed out). The callback reads only the press position and the
+  driver's listener count (one property read, under 1 ms):
+  - **Start** (the driver counts nobody): F18 passes at once and the real mic opens ("warm-up")
+    so the first words aren't clipped; if no app starts listening within 4 s it closes again.
+  - Otherwise the press is swallowed and macOS's list of processes reading the virtual mic is
+    asked on a background queue (18 ms median here). If nobody really reads (the driver's count
+    is often a phantom 1), it was a start: F18 is sent at once (about 20 ms late) and the mic
+    warms up.
+  - A decision that took over 300 ms cancels the hold and passes the key; a tap timeout during a
+    hold cancels it (macOS has already passed that key on), so a second F18 is never sent.
+- **Stop** (an app really reads): the press and its release are swallowed; the tap waits until
+  the virtual mic's reader has played every mic sample captured before the press (processed or
+  the raw stand-in: timeline position = press + the gate's lead), plus a margin, then posts F18
+  down and up tagged with its own `eventSourceUserData` value so the tap lets them through. Never
+  later than 2.0 s. The press position counts mic frames where the mic callback writes them, so a
+  block the feeder holds while resampling is included (a review probe found the first version
+  counted one block short in 2.9% of presses). Off and pass-through wait less (no look-ahead).
+  Voice filter and noise filter chains (varying chunk length) add a stated 100 ms allowance.
+- **Margin** (read from the devices at each session start): the mic's latency, safety offset and
+  I/O buffer (sound already at the mic at the press), the virtual mic's output latency, safety
+  offset and our I/O buffer, its input latency and safety offset plus one I/O buffer for the
+  reading app, and one 4800-frame (100 ms) buffer for the reading app's own speech tap (what
+  AVAudioEngine input taps commonly deliver; a stated allowance, not measured). On the MacBook
+  Pro with the Hollyland ("Wireless microphone") that read 660 + 512 + 512 + 4800 frames, 135 ms
+  (the built-in mic reads 1914 frames, about 162 ms). Logged in each "audio started" line.
+  Expected hold at 80 ms chunks with the Speaker gate: about 0.65 s.
+- **Did the stop work?** 1.5 s after a held stop is sent, if an app still reads the virtual mic
+  (and F18 wasn't pressed again meanwhile), the stop was ignored: the log says "F18 sent but the
+  app kept listening", the tap is removed so F18 goes straight through for the rest of the app's
+  session, and Settings says "Raycast didn't respond to the held F18; passing F18 straight
+  through". Quitting and reopening the app tries again. An untagged F18 within 300 ms of our own
+  passes untouched, so a tool that re-posts keys without our tag can't make us loop.
+- **Escape during a hold** sends the held F18 at once, then the Escape (re-posted, tagged), so
+  the dictation stops (keeping the text) before Escape reaches the app. Other keys typed during
+  the hold reach apps before the delayed F18.
+- **Repeat presses:** a second F18 press during a hold is swallowed with its release (the held
+  stop is still sent: one press, one stop); autorepeat follows its press; Cmd/Opt/Ctrl/Shift+F18
+  passes (another shortcut).
+- **Fail safe:** no audio session or no mic audio yet: F18 passes at once (never swallowed
+  without a sure send). Audio stopping mid-hold sends at once. Turning the setting off or
+  quitting sends a held stop first (F18 down only if the key is still physically down, so its
+  own release completes it; no orphan release). macOS turning the tap off (timeout, user input)
+  turns it back on (logged at most once a minute). Before posting, the app checks macOS still
+  lets it post keys (`CGPreflightPostEventAccess`); if not, the log says "F18 could NOT be sent".
+  If the app crashes the tap goes with it and F18 reaches Raycast directly, but a stop held at
+  that moment is lost.
+- **Diagnostics:** one line per held F18 ("F18 stop held 512 ms (audio delivered)" / "(cap
+  reached)" / "(audio stopped)" / "(sent early: Escape pressed)"), "F18 passed through: no app
+  listening" on starts, the not-responding switch, and the setting's state on change and in the
+  diagnostics report. No key content beyond F18 and Escape.
+- Tests: `Tests/dictation_key_test.swift` (rules), `Tests/dictation_key_tap_test.swift` (the tap's
+  own thread and run loop with a fake tap and a recorder instead of posting: real CGEvent objects,
+  never posted; covers the slow decision, timeouts, the after-send check, the echo, Escape,
+  stop() flushing, no post permission), `Tests/delivery_position_test.swift` (the delivered
+  position against the real queue, timeline, reader and ChunkPump: with margin 0 it becomes true
+  in the same reader block that plays the last sample captured before the press, processed or raw
+  stand-in, including a block held by the feeder), `Tests/press_position_race_test.c` (three
+  threads, 40k presses, none counted short), `Tests/mic_demand_test.swift` (warm-up).
+  Mutation check (55 deliberate bugs: the reviewer's 13 and 42 more): 54 caught, all 13 of the
+  reviewer's. The survivor (no poll timer started at the hold itself) is equivalent: the macOS
+  check's answer starts it about 20 ms later.
+- Not verified here: Raycast responding to the synthetic F18, the HID-level tap seeing F18 before
+  Raycast's shortcut, and the hold time on his Mac. All need Caleb live.
+
 ## 1.3.2 (15 Dec 2026): "Only my voice" holds up on a busy Mac
 
 Caleb's request: Raycast reads the virtual mic live, so processing that is late is lost words.

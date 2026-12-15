@@ -60,3 +60,24 @@ them; the worst it can do is keep the virtual mic visible or hide it for a few s
 no code path, values ignored). Nothing was added to the realtime audio path. An adversarial review
 (ThreadSanitizer and a concurrent stress run against the built driver, lock order checked in libASPL
 v3.1.2) found no Critical issues; its fixes are in. Still no file, network or process calls.
+
+## Addendum: 1.4.0 F18 key tap (15 Dec 2026)
+
+The app can now hold the Accessibility permission and installs a keyboard event tap (HID level,
+keyDown/keyUp only) while the "Hold F18" setting is on.
+- **What the permission allows is broader than the tap.** Accessibility lets any code in the app
+  watch and control other apps' interfaces and post input, not just see F18. The app uses it only
+  for this tap and for posting F18 (and re-posting an Escape pressed during a hold); granting it
+  is Caleb's call.
+- A keyboard tap can see every keystroke, so the code is kept narrow: the callback reads the
+  keycode first and returns any key other than F18 (79), or Escape (53) during a hold, unchanged
+  without reading anything else. Nothing about keys is stored or logged beyond "F18" and
+  "Escape" lines. The only events it creates are F18 down/up and a copy of the held-up Escape,
+  tagged with a fixed `eventSourceUserData` value. No new file, network or process calls.
+- Without the permission no tap is installed. The tap lives on its own thread and ends with the
+  app, so a crash can't leave F18 held back for good; but a stop swallowed at the moment of a
+  crash is lost, and the dictating app keeps listening until the virtual mic disappears (about
+  5 s later, the driver heartbeat).
+- Removing the permission (or turning the setting off) removes the tap. Noticing a removed
+  permission is best effort: the app re-checks when macOS announces an Accessibility change and
+  whenever Settings opens; until then macOS simply stops delivering keys to the tap.

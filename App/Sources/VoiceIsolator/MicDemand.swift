@@ -9,9 +9,15 @@ struct MicDemand: Equatable {
     var enrollmentWindowOpen = false
     /// The menu bar panel or the Settings window is showing (after the close delay).
     var previewOpen = false
+    /// F18 was just pressed to start dictation (1.4.0): open the mic before the app starts
+    /// reading, so the first words aren't clipped. On for `prewarmSeconds`; if no app listens
+    /// by then, the normal rules close the mic again.
+    var prewarm = false
+
+    static let prewarmSeconds: TimeInterval = 4
 
     /// Whether the real mic should be open.
-    var micNeeded: Bool { appListening || enrollmentWindowOpen || previewOpen }
+    var micNeeded: Bool { appListening || enrollmentWindowOpen || previewOpen || prewarm }
 
     /// Raw audio goes into the replay report's store only while an app listens: that is
     /// real dictation. Audio heard only to show levels (the panel, Settings, the training
