@@ -89,6 +89,43 @@ final class AppController: ObservableObject {
     /// Fingerprint of each mic's stored training, so a check that finishes after the
     /// training was deleted or replaced changes nothing.
     private var trainingKeys: [String: String] = [:]
+    /// Other voices to reject (1.5.0), every mic's, in training order; the panel and Settings
+    /// show the mic in use (`activeOtherVoices`). Labels stay on this Mac and never go in logs.
+    @Published private(set) var otherVoices: [OtherVoiceInfo] = []
+    /// How well each other voice's training recognises them (keyed by its id, in memory only).
+    @Published private(set) var otherVoiceChecks: [String: VoiceCheck] = [:]
+    private let otherVoiceStore = OtherVoiceStore(directory: Diag.directory)
+    /// The other voices' list exists but can't be read: nothing is changed (Settings says so).
+    @Published private(set) var otherVoiceIndexUnreadable = false
+    /// An other-voice import held the folder at launch: other voices wait (up to 30 s), and are
+    /// off for this session if it's still running then (review round 2, m2).
+    @Published private(set) var otherVoicesWaitingForImport = false
+    @Published private(set) var otherVoicesBlockedByImport = false
+    /// Why other voices can't be used or changed right now (Settings shows it), or nil.
+    var otherVoicesProblem: String? {
+        if otherVoicesWaitingForImport {
+            return "An other-voice import is running, so other voices aren't used yet (waiting up to 30 seconds)."
+        }
+        if otherVoicesBlockedByImport {
+            return "An other-voice import was still running 30 seconds after the app started, so other voices aren't used "
+                + "this session. Quit and reopen the app once the import has finished."
+        }
+        if otherVoiceIndexUnreadable {
+            return "The list of other voices on this Mac can't be read, so none are used and nothing can be added or deleted here. "
+                + "Quit the app and remove other-voices.json and other-voice-* from the app's folder to start again."
+        }
+        return nil
+    }
+    static let importWaitSeconds: TimeInterval = 30
+    /// A colleague's recording is being checked before it is saved (training window).
+    @Published private(set) var isCheckingOtherVoice = false
+    /// Held (shared) while the app runs, so the command-line import refuses (review M1).
+    private var appLockFD: Int32?
+    /// The other voices trained on the mic in use.
+    var activeOtherVoices: [OtherVoiceInfo] {
+        let key = OtherVoiceStore.micKey(activeInputUID)
+        return otherVoices.filter { $0.micKey == key }
+    }
     /// Trained on the mic in use right now.
     var hasVoiceSample: Bool { voiceSamples[activeInputUID] != nil }
     var hasAnyVoiceSample: Bool { !voiceSamples.isEmpty }
@@ -102,6 +139,12 @@ final class AppController: ObservableObject {
     @Published private(set) var isRecording = false
     @Published private(set) var recordProgress: Double = 0
     @Published var enrollMessage: String?
+    /// Whose voice the training window records: his (as before) or an other voice (1.5.0).
+    @Published private(set) var enrollTarget: EnrollTarget = .owner
+    /// The label for the other voice about to be recorded (he can change it first).
+    @Published var otherVoiceLabelDraft = ""
+    /// What the recording in progress is for (fixed when it starts).
+    private var recordingTarget: EnrollTarget = .owner
 
     // Replay report (Promostrat fork, Caleb 10 Dec 2026). Changes only when a
     // session ends or a report runs, so an idle app never redraws for these.
@@ -197,6 +240,7 @@ final class AppController: ObservableObject {
         voiceSamples = VoiceSampleStore.all()
         Diag.note("app \(Self.appVersion) launched; voice trained on: \(voiceSamples.values.map(\.micName).sorted().joined(separator: ", ").ifEmpty("no mics"))")
         checkVoiceTrainings()
+        startOtherVoices()
 
         applyRawCaptureInfo(rawStore.info())
         // Keep the current session's audio when the app quits mid-dictation.
@@ -380,7 +424,7 @@ final class AppController: ObservableObject {
             modelIdleWork?.cancel()
             try pipeline.start(input: input, output: virtualMic, models: models,
                                options: currentOptions, voiceSample: voiceSample,
-                               collectsDictation: demand.collectsDictation)
+                               otherVoices: usableOtherVoiceRefs(), collectsDictation: demand.collectsDictation)
             sessionHadListener = demand.appListening
             sessionPrewarmed = demand.prewarm && !demand.appListening && !demand.previewOpen && !demand.enrollmentWindowOpen
             lastLoggedUsers = .none // log the listener count afresh at each session start
@@ -409,7 +453,7 @@ final class AppController: ObservableObject {
             let kind = sessionHadListener ? ""
                 : sessionPrewarmed ? ", F18 warm-up only: no app listened, audio not kept for the replay report"
                 : ", preview only: no app listened, audio not kept for the replay report"
-            Diag.note("session ended (\(reason)\(kind)): \(String(format: "%.1f", seconds)) s on \(activeInputName), first audio after \(s.firstAudioMs.map { "\($0) ms" } ?? "never"), load avg \(avg)% worst \(Int(s.maxChunkLoad * 100))%, slow chunks \(s.slowChunks), dropouts \(pipeline.underruns), \(UnfilteredNotes.summary(frames: pipeline.unfilteredFrames))\(UnfilteredNotes.extras(startupFrames: s.startupUnfilteredFrames, skips: s.backlogSkips)), overflows \(pipeline.overflows), only my voice \(mode)\(gate), mic peak \(peak), clipped \(clip)")
+            Diag.note("session ended (\(reason)\(kind)): \(String(format: "%.1f", seconds)) s on \(activeInputName), first audio after \(s.firstAudioMs.map { "\($0) ms" } ?? "never"), load avg \(avg)% worst \(Int(s.maxChunkLoad * 100))%, slow chunks \(s.slowChunks), dropouts \(pipeline.underruns), \(UnfilteredNotes.summary(frames: pipeline.unfilteredFrames))\(UnfilteredNotes.extras(startupFrames: s.startupUnfilteredFrames, skips: s.backlogSkips)), overflows \(pipeline.overflows), only my voice \(mode)\(gate)\(Self.otherVoiceSummary(s)), mic peak \(peak), clipped \(clip)")
         }
         sessionMaxPeak = 0
         sessionClipTicks = 0
@@ -585,7 +629,7 @@ final class AppController: ObservableObject {
         readoutTicks += 1
         if readoutTicks >= MicMeter.readoutEveryTicks || stats == nil {
             readoutTicks = 0
-            setIfChanged(\.voiceMatchReadout, stats?.voiceMatch.map(MicMeter.readout))
+            setIfChanged(\.voiceMatchReadout, stats?.voiceMatch.map { MicMeter.readout($0, otherLabel: otherVoiceShortLabel) })
         }
         if let stats {
             setIfChanged(\.cpuLoad, (stats.load * 100).rounded() / 100)
@@ -679,6 +723,18 @@ final class AppController: ObservableObject {
             enrollMessage = "Audio isn't running yet. Check the status in the menu."
             return
         }
+        if case .otherVoice = enrollTarget {
+            guard !isCheckingOtherVoice else { return }
+            guard otherVoicesChangeable else {
+                enrollMessage = otherVoicesProblem
+                return
+            }
+            guard activeOtherVoices.count < OtherVoices.maxPerMic else {
+                enrollMessage = "This mic already has \(OtherVoices.maxPerMic) other voices. Delete one in Settings first."
+                return
+            }
+        }
+        recordingTarget = enrollTarget
         isRecording = true
         recordProgress = 0
         enrollMessage = nil
@@ -702,6 +758,10 @@ final class AppController: ObservableObject {
             return
         }
         recordProgress = 0
+        if recordingTarget == .otherVoice {
+            finishOtherVoiceTraining(samples, mic: mic)
+            return
+        }
         let rms = sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(max(1, samples.count)))
         let peak = samples.reduce(0) { max($0, abs($1)) }
         Diag.note(String(format: "voice training on %@: level %.1f dBFS, peak %.1f dBFS", mic.name,
@@ -783,6 +843,9 @@ final class AppController: ObservableObject {
     /// written for it is removed.
     private func checkVoiceTraining(micUID: String, micName: String, sample: [Float], then: ((VoiceCheck) -> Void)?) {
         voiceChecks[micUID] = .checking
+        // Other voices were vetted against his previous profile: none are used until the new one
+        // is checked (review round 2, m3).
+        pushOtherVoices()
         let key = VoiceProfile.key(for: sample)
         let started = Date()
         VoiceProfileStore.ensure(sample: sample, speakerModel: models?.speaker, vadModel: models?.vad) { [weak self] result in
@@ -811,6 +874,8 @@ final class AppController: ObservableObject {
     /// Only for the training still stored for that mic.
     private func setVoiceCheck(_ uid: String, key: String?, _ check: VoiceCheck) {
         voiceChecks[uid] = voiceSamples[uid] != nil && (key == nil || trainingKeys[uid] == key) ? check : nil
+        // His profile is what other voices are checked against: re-check which the gate may use.
+        pushOtherVoices()
     }
 
     /// Deletes the training for the mic in use (other mics keep theirs).
@@ -823,7 +888,355 @@ final class AppController: ObservableObject {
         voiceSample = nil
         if voiceSamples.isEmpty { onlyMyVoice = false }
         pipeline.processor?.update(voiceSample: nil)
+        pushOtherVoices()
         pushOptions()
+    }
+
+    // MARK: - Other voices to reject (1.5.0)
+
+    /// Points the training window at his own voice (the menu's "Train my voice").
+    func prepareOwnerTraining() {
+        guard !isRecording else { return }
+        if enrollTarget != .owner { enrollMessage = nil }
+        enrollTarget = .owner
+    }
+
+    /// Points the training window at a new other voice for the mic in use, with a default label.
+    func prepareOtherVoiceTraining() {
+        guard !isRecording, otherVoicesChangeable else { return }
+        enrollTarget = .otherVoice
+        enrollMessage = nil
+        otherVoiceLabelDraft = OtherVoices.defaultLabel(existing: activeOtherVoices.map(\.label))
+    }
+
+    /// An other voice's recording with less sound than this (RMS, about -54 dBFS) is refused.
+    /// Lower than his own training's 0.005: a colleague away from the mic reaches it about 10 dB
+    /// quieter. The voice profile's own check (at least 4 s of speech) still applies.
+    nonisolated static let otherVoiceMinRMS: Float = 0.002
+
+    /// Checks the recording first (its voice profile, in the background) and stores it only if
+    /// the check passes: a recording that can't be used for lack of speech is never kept (M3).
+    private func finishOtherVoiceTraining(_ samples: [Float], mic: AudioDevice) {
+        let number = activeOtherVoices.count + 1
+        let rms = sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(max(1, samples.count)))
+        let peak = samples.reduce(0) { max($0, abs($1)) }
+        // Never the label: it may be a name.
+        Diag.note(String(format: "other voice %d recorded on %@: level %.1f dBFS, peak %.1f dBFS", number, mic.name,
+                         20 * log10(max(rms, 1e-9)), 20 * log10(max(peak, 1e-9))))
+        guard rms > Self.otherVoiceMinRMS else {
+            enrollMessage = "Almost nothing reached the mic, so nothing was saved. Ask them to talk a little louder or come a little closer, and record again."
+            Diag.note("other voice \(number) rejected: too quiet")
+            return
+        }
+        let label = OtherVoices.cleanLabel(otherVoiceLabelDraft)
+            ?? OtherVoices.defaultLabel(existing: activeOtherVoices.map(\.label))
+        enrollMessage = "Checking the recording (a few seconds)..."
+        isCheckingOtherVoice = true
+        let started = Date()
+        VoiceProfileStore.allow(samples, kind: .other)
+        VoiceProfileStore.ensure(sample: samples, speakerModel: models?.speaker, vadModel: models?.vad, kind: .other) { [weak self] result in
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            Task { @MainActor in
+                guard let self else { return }
+                self.isCheckingOtherVoice = false
+                switch result {
+                case let .failure(f):
+                    VoiceProfileStore.forget(samples, kind: .other)
+                    self.enrollMessage = "Nothing was saved: \(Self.otherVoiceFailureText(f))"
+                    Diag.note("other voice \(number) not saved (\(ms) ms): \(Self.otherVoiceFailureText(f))")
+                case let .success(p):
+                    let info: OtherVoiceInfo
+                    do {
+                        info = try self.otherVoiceStore.save(samples, micUID: mic.uid, label: label)
+                    } catch {
+                        VoiceProfileStore.forget(samples, kind: .other)
+                        self.enrollMessage = Self.otherVoiceSaveFailureText(error)
+                        Diag.error("other voice \(number) save failed")
+                        return
+                    }
+                    self.otherVoices = self.otherVoiceStore.everything()
+                    self.otherVoiceChecks[info.id] = .ready(p)
+                    // Ready for the next colleague.
+                    self.otherVoiceLabelDraft = OtherVoices.defaultLabel(existing: self.activeOtherVoices.map(\.label))
+                    self.logOtherVoice(info, number: number, verb: "trained", ms: ms, profile: p)
+                    self.enrollMessage = Self.otherVoiceUseMessage(self.otherVoiceUse(info.id), label: label, micName: mic.name)
+                    self.pushOtherVoices()
+                }
+            }
+        }
+    }
+
+    nonisolated static func otherVoiceSaveFailureText(_ error: Error) -> String {
+        switch error as? OtherVoiceStore.Failure {
+        case .indexUnreadable?: return "Couldn't save: the list of other voices on this Mac can't be read, so nothing was changed."
+        case .full?: return "This mic already has \(OtherVoices.maxPerMic) other voices. Delete one in Settings first."
+        default: return "Couldn't save the recording, so nothing was kept. Try again."
+        }
+    }
+
+    /// What happened to a saved other voice, in plain words (review I2: never "sounds like you"
+    /// when it wasn't compared with him at all). The window and the import say this.
+    nonisolated static func otherVoiceUseMessage(_ use: GateRules.OtherVoiceUse?, label: String, micName: String) -> String {
+        switch use {
+        case .usable?:
+            return "Done. \(label) is now kept out on \(micName)."
+        case .noOwnerVoice?, nil:
+            return "Saved \(label). It will be used once your own voice is trained (and checked) on \(micName)."
+        case .poorQuality?:
+            return "Saved, but the recording is too weak to use. Record again with them talking the whole time, or delete it in Settings."
+        case let .tooLikeYou(like)?:
+            return String(format: "Saved, but it sounds too much like you (%.2f), so it isn't used. Record again while you stay silent.", like)
+        case let .vetoesYou(share)?:
+            return String(format: "Saved, but it would mute %.0f%% of your own training, so it isn't used. Record again while you stay silent.", share * 100)
+        case .wrongSize?:
+            return "Saved, but it can't be compared with your voice training. Retrain your voice, then this one."
+        }
+    }
+
+    /// Short state for the log (no label).
+    nonisolated static func otherVoiceUseLog(_ use: GateRules.OtherVoiceUse?) -> String {
+        switch use {
+        case .usable?: return "in use"
+        case .noOwnerVoice?, nil: return "not compared with you yet"
+        case .poorQuality?: return "NOT used: poor"
+        case let .tooLikeYou(l)?: return String(format: "NOT used: sounds like you (%.2f)", l)
+        case let .vetoesYou(sh)?: return String(format: "NOT used: would veto %.0f%% of your training windows", sh * 100)
+        case .wrongSize?: return "NOT used: size mismatch"
+        }
+    }
+
+    private func logOtherVoice(_ v: OtherVoiceInfo, number: Int, verb: String, ms: Int, profile p: VoiceProfile) {
+        let like = otherVoiceLikeness(v.id).map { String(format: ", likeness to you %.2f", $0) } ?? ""
+        Diag.note(String(format: "other voice %d %@ (%d ms): quality %@ (median %.2f, low tenth %.2f, %.1f s of speech)%@; %@",
+                         number, verb, ms, p.quality.rawValue, p.matchMedian, p.matchLow, p.speechSeconds, like,
+                         Self.otherVoiceUseLog(otherVoiceUse(v.id))))
+    }
+
+    /// At launch: holds the app lock (so the command-line import refuses while the app runs),
+    /// then loads the other voices. If an import holds the folder, waits for it off the main
+    /// thread, up to `importWaitSeconds`; meanwhile other voices aren't used or changed.
+    private func startOtherVoices() {
+        switch otherVoiceStore.tryHoldAppLock() {
+        case let .held(fd):
+            appLockFD = fd
+            loadOtherVoices()
+        case let .unavailable(code):
+            // No lock file means no import can hold it either: carry on without it.
+            Diag.error("other voices: couldn't open the app lock file (error \(code)); loading without it")
+            loadOtherVoices()
+        case .busy:
+            otherVoicesWaitingForImport = true
+            Diag.note("an other-voice import is running: other voices wait for it (up to \(Int(Self.importWaitSeconds)) s)")
+            let store = otherVoiceStore
+            let timeout = Self.importWaitSeconds
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let result = store.waitForAppLock(timeout: timeout)
+                Task { @MainActor in self?.importWaitEnded(result) }
+            }
+        }
+    }
+
+    private func importWaitEnded(_ result: OtherVoiceStore.AppLock) {
+        otherVoicesWaitingForImport = false
+        switch result {
+        case let .held(fd):
+            appLockFD = fd
+            Diag.note("other voices: the import finished; loading them")
+            loadOtherVoices()
+        case .busy:
+            otherVoicesBlockedByImport = true
+            Diag.error("other voices: an import was still running after \(Int(Self.importWaitSeconds)) s; other voices are off this session")
+        case let .unavailable(code):
+            Diag.error("other voices: couldn't open the app lock file (error \(code)); loading without it")
+            loadOtherVoices()
+        }
+        pushOtherVoices()
+    }
+
+    /// Other voices may be changed now (not while an import holds the folder or the list is unreadable).
+    private var otherVoicesChangeable: Bool { !otherVoicesWaitingForImport && !otherVoicesBlockedByImport }
+
+    /// The list, its health, unlisted leftovers swept, every voice checked.
+    private func loadOtherVoices() {
+        if !otherVoiceStore.indexReadable {
+            otherVoiceIndexUnreadable = true
+            Diag.error("other voices: the list can't be read; nothing is changed or used until it can")
+        } else {
+            let swept = otherVoiceStore.sweepUnlisted()
+            if swept > 0 { Diag.note("other voices: removed \(swept) file(s) no longer listed") }
+        }
+        otherVoices = otherVoiceStore.everything()
+        if !otherVoices.isEmpty { Diag.note("other voices to reject: \(otherVoices.count) stored") }
+        checkOtherVoices()
+    }
+
+    /// Checks every stored other voice not checked in this run (cached profiles load at once).
+    private func checkOtherVoices() {
+        let store = otherVoiceStore
+        for v in otherVoices where otherVoiceChecks[v.id] == nil {
+            otherVoiceChecks[v.id] = .checking
+            voiceCheckQueue.async { [weak self] in
+                let sample = store.load(v)
+                Task { @MainActor in
+                    guard let self, self.otherVoices.contains(where: { $0.id == v.id }) else { return }
+                    let number = self.otherVoiceNumber(v)
+                    guard let sample else {
+                        Diag.note("other voice \(number) check FAILED: the recording couldn't be read")
+                        self.otherVoiceChecks[v.id] = .failed("the recording couldn't be read. Delete it and record again.")
+                        return
+                    }
+                    self.checkOtherVoice(v, number: number, sample: sample)
+                }
+            }
+        }
+    }
+
+    /// Builds (or loads) the voice profile of a stored other voice in the background, then
+    /// publishes it, logs it (no label) and updates the gate.
+    private func checkOtherVoice(_ v: OtherVoiceInfo, number: Int, sample: [Float]) {
+        otherVoiceChecks[v.id] = .checking
+        let started = Date()
+        VoiceProfileStore.ensure(sample: sample, speakerModel: models?.speaker, vadModel: models?.vad, kind: .other) { [weak self] result in
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            Task { @MainActor in
+                guard let self else { return }
+                guard self.otherVoices.contains(where: { $0.id == v.id }) else {
+                    VoiceProfileStore.forget(sample, kind: .other) // deleted while checking: leave nothing behind
+                    return
+                }
+                switch result {
+                case let .success(p):
+                    self.otherVoiceChecks[v.id] = .ready(p)
+                    self.logOtherVoice(v, number: number, verb: "checked", ms: ms, profile: p)
+                case let .failure(f):
+                    self.otherVoiceChecks[v.id] = .failed(Self.otherVoiceFailureText(f))
+                    Diag.note("other voice \(number) checked FAILED (\(ms) ms): \(Self.otherVoiceFailureText(f))")
+                }
+                self.pushOtherVoices()
+            }
+        }
+    }
+
+    /// Plain words for an other voice's training that can't be used (theirs, not his).
+    nonisolated static func otherVoiceFailureText(_ f: VoiceProfile.Failure) -> String {
+        switch f {
+        case let .tooLittleSpeech(seconds):
+            return String(format: "only %.0f s of their speech was heard (at least %.0f s is needed). Record again with them talking the whole 30 seconds.", seconds, VoiceProfile.minSpeechSeconds)
+        case .noSpeechLevel:
+            return "the recording is silent or far too quiet. Record again with them talking a little louder."
+        case .embeddingFailed:
+            return "the voice matcher couldn't read the recording. Record again."
+        default:
+            return f.message
+        }
+    }
+
+    func renameOtherVoice(_ id: String, to label: String) {
+        guard otherVoicesChangeable, otherVoices.first(where: { $0.id == id })?.label != OtherVoices.cleanLabel(label),
+              otherVoiceStore.rename(id: id, to: label) else { return }
+        otherVoices = otherVoiceStore.everything()
+    }
+
+    func deleteOtherVoice(_ id: String) {
+        guard otherVoicesChangeable, let v = otherVoices.first(where: { $0.id == id }) else { return }
+        let number = otherVoiceNumber(v)
+        guard let removed = otherVoiceStore.delete(id: id) else {
+            Diag.error("other voice \(number) couldn't be deleted (the list can't be changed)")
+            otherVoiceIndexUnreadable = !otherVoiceStore.indexReadable
+            return
+        }
+        if let key = removed.sampleKey { VoiceProfileStore.forget(key: key, kind: .other) }
+        otherVoices = otherVoiceStore.everything()
+        otherVoiceChecks[id] = nil
+        Diag.note("other voice \(number) deleted")
+        pushOtherVoices()
+    }
+
+    /// 1-based position in its mic's list (logs use this, never the label).
+    private func otherVoiceNumber(_ v: OtherVoiceInfo) -> Int {
+        (otherVoices.filter { $0.micKey == v.micKey }.firstIndex { $0.id == v.id } ?? 0) + 1
+    }
+
+    /// His voice on the mic an other voice was trained on, as the guard sees it; nil until checked.
+    private func ownerVoice(micKey: String) -> GateRules.OwnerVoice? {
+        guard let uid = voiceSamples.keys.first(where: { OtherVoiceStore.micKey($0) == micKey }),
+              case let .ready(owner)? = voiceChecks[uid] else { return nil }
+        return Self.ownerVoice(owner)
+    }
+
+    nonisolated static func ownerVoice(_ p: VoiceProfile) -> GateRules.OwnerVoice {
+        GateRules.OwnerVoice(embedding: p.embedding, windows: p.checkEmbeddings, windowSimilarities: p.checkSimilarities)
+    }
+
+    /// Similarity of an other voice's profile to his own on the same mic; nil until both are known.
+    func otherVoiceLikeness(_ id: String) -> Float? {
+        guard let v = otherVoices.first(where: { $0.id == id }),
+              case let .ready(p)? = otherVoiceChecks[id],
+              let owner = ownerVoice(micKey: v.micKey) else { return nil }
+        return GateRules.likeness(p.embedding, owner.embedding)
+    }
+
+    /// Whether the gate may use an other voice, and if not why; nil until its own check is done.
+    func otherVoiceUse(_ id: String) -> GateRules.OtherVoiceUse? {
+        guard let v = otherVoices.first(where: { $0.id == id }), case let .ready(p)? = otherVoiceChecks[id] else { return nil }
+        return GateRules.use(of: GateRules.OtherVoiceCandidate(id: id, embedding: p.embedding, poorQuality: p.quality == .poor),
+                             owner: ownerVoice(micKey: v.micKey))
+    }
+
+    /// The other voices the gate may use on the mic in use (`GateRules.usableOtherVoices`).
+    /// Empty until his own profile on that mic is known.
+    private func usableOtherVoiceRefs() -> [OtherVoiceRef] {
+        guard otherVoicesChangeable, case let .ready(owner)? = voiceChecks[activeInputUID] else { return [] }
+        let candidates = activeOtherVoices.compactMap { v -> GateRules.OtherVoiceCandidate? in
+            guard case let .ready(p)? = otherVoiceChecks[v.id] else { return nil }
+            return GateRules.OtherVoiceCandidate(id: v.id, embedding: p.embedding, poorQuality: p.quality == .poor)
+        }
+        return GateRules.usableOtherVoices(candidates, owner: Self.ownerVoice(owner))
+    }
+
+    private func pushOtherVoices() {
+        pipeline.processor?.update(otherVoices: usableOtherVoiceRefs())
+    }
+
+    /// The readout's label for an other voice: short, so the line stays compact.
+    private func otherVoiceShortLabel(_ id: String) -> String? {
+        guard let label = otherVoices.first(where: { $0.id == id })?.label else { return nil }
+        return label.count > 12 ? String(label.prefix(11)) + "…" : label
+    }
+
+    /// For the replay report (any thread): the other voices for one mic as the live gate would
+    /// use them, from cached profiles only, and how many are trained there.
+    nonisolated static func otherVoiceRefs(store: OtherVoiceStore, micUID: String, ownerSample: [Float]?)
+        -> (refs: [OtherVoiceRef], trained: Int) {
+        let list = store.all(micUID: micUID)
+        guard let ownerSample, case let .success(owner)? = VoiceProfileStore.known(for: ownerSample) else { return ([], list.count) }
+        let candidates = list.compactMap { v -> GateRules.OtherVoiceCandidate? in
+            guard let sample = store.load(v), case let .success(p)? = VoiceProfileStore.known(for: sample, kind: .other) else { return nil }
+            return GateRules.OtherVoiceCandidate(id: v.id, embedding: p.embedding, poorQuality: p.quality == .poor)
+        }
+        return (GateRules.usableOtherVoices(candidates, owner: ownerVoice(owner)), list.count)
+    }
+
+    /// ", other voices 2: vetoed 3 voice match windows (check 4.0 µs per window)", only when
+    /// other voices were in use (else the line reads exactly as before).
+    static func otherVoiceSummary(_ s: Processor.Stats) -> String {
+        guard s.otherVoicesInGate > 0 || s.otherCompareWindows > 0 else { return "" }
+        let us = s.otherCompareWindows > 0 ? Double(s.otherCompareNanos) / Double(s.otherCompareWindows) / 1000 : 0
+        return String(format: ", other voices %d: vetoed %d voice match windows (check %.1f µs per window)",
+                      s.otherVoicesInGate, s.otherVetoes, us)
+    }
+
+    /// "Hollyland: 2" per mic name (no labels).
+    private func otherVoiceCountsByMic() -> String {
+        if otherVoicesWaitingForImport || otherVoicesBlockedByImport { return "not loaded (an import held the folder)" }
+        guard !otherVoices.isEmpty else { return otherVoiceIndexUnreadable ? "list unreadable" : "none" }
+        var counts: [String: Int] = [:]
+        for v in otherVoices {
+            let name = voiceSamples.first { OtherVoiceStore.micKey($0.key) == v.micKey }?.value.micName
+                ?? (OtherVoiceStore.micKey(activeInputUID) == v.micKey ? activeInputName : "a mic without your training")
+            counts[name, default: 0] += 1
+        }
+        return counts.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: ", ")
     }
 
     // MARK: - Replay report: running it
@@ -880,15 +1293,20 @@ final class AppController: ObservableObject {
             Task { @MainActor in self?.finishReplay(outcome, folder: folder, started: started, raw: raw, snapshot: snapshot) }
         }
         let store = rawStore
+        let otherStore = otherVoiceStore
         store.queue.async {
             guard let stored = store.load() else {
                 finish(.failed("The collected audio couldn't be read. It has been cleared; dictate for 2 more minutes and try again."), [], nil)
                 return
             }
             let voice = VoiceSampleStore.load(micUID: stored.info.micUID)
+            // Other voices for that mic, as the live gate would use them: cached profiles only,
+            // checked against his (none without his profile).
+            let others = Self.otherVoiceRefs(store: otherStore, micUID: stored.info.micUID, ownerSample: voice)
             DispatchQueue.global(qos: .utility).async {
                 let input = ReplayInput(raw48k: stored.samples.map(RawCaptureStore.float),
                                         micName: stored.info.micName, voiceSample48k: voice,
+                                        otherVoices: others.refs, otherVoicesTrained: others.trained,
                                         current: settings, models: models)
                 let markdown = ReplayEngine.run(input, progress: relay.send, isCancelled: { cancel.isSet })
                 finish(markdown.map { .finished($0) } ?? .cancelled, stored.samples, stored.info)
@@ -1003,6 +1421,8 @@ final class AppController: ObservableObject {
             "- Mics available: \(inputs.map(\.name).joined(separator: ", "))",
             "- Voice trained on:",
         ] + (trained.isEmpty ? ["  - none"] : trained) + [
+            "- Other voices to reject: \(otherVoiceCountsByMic())",
+        ] + [
             "",
             "## Status now",
             "- Mic in use: \(activeInputName.isEmpty ? "none" : activeInputName) (trained: \(hasVoiceSample ? "yes" : "no"))",
@@ -1203,6 +1623,12 @@ final class MenuBarIconModel: ObservableObject {
     func update(_ newState: MenuBarIconState) {
         if newState != state { state = newState }
     }
+}
+
+/// Whose voice the training window records (1.5.0).
+enum EnrollTarget: Equatable {
+    case owner
+    case otherVoice
 }
 
 struct VoiceSampleInfo: Codable, Equatable {

@@ -10,9 +10,16 @@ enum Diag {
     private static let queue = DispatchQueue(label: "VoiceIsolator.Diagnostics", qos: .utility)
     private static let maxBytes: UInt64 = 2_000_000 // then rotate to diagnostics.1.log (one kept)
 
-    static var directory: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    /// The app's own folder in Application Support.
+    static var defaultDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("VoiceIsolator", isDirectory: true)
+    }
+    /// Set only by the command-line import's `--data-dir` (tests), before anything is written.
+    static var directoryOverride: URL?
+
+    static var directory: URL {
+        let dir = directoryOverride ?? defaultDirectory
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -25,6 +32,9 @@ enum Diag {
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
         return f
     }()
+
+    /// Waits until every line written so far is in the file (before the process exits).
+    static func flush() { queue.sync {} }
 
     static func note(_ message: String) { write("", message) }
     static func error(_ message: String) { write("ERROR ", message) }

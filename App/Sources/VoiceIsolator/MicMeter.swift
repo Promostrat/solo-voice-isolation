@@ -29,12 +29,16 @@ enum MicMeter {
         return fallen < 0.0005 ? 0 : fallen
     }
 
-    /// "Voice match 0.62 · you · gate open", for the panel.
-    static func readout(_ m: VoiceGate.LiveMatch) -> String {
+    /// "Voice match 0.62 · you · gate open", for the panel. When an other voice won the match
+    /// (1.5.0): "Voice match 0.49 · closer to Colleague 1 · gate closed", with the label
+    /// `otherLabel` gives for its id ("another voice" if it has none, e.g. just deleted). The
+    /// line itself is `GateRules.readoutLine` (never "not you · gate open").
+    static func readout(_ m: VoiceGate.LiveMatch, otherLabel: (String) -> String? = { _ in nil }) -> String {
         guard m.usesVoiceMatch else { return "Level gate: \(m.open ? "open" : "closed")" }
         let gate = m.open ? "gate open" : "gate closed"
         guard m.hearingSpeech else { return "Voice match: listening… · \(gate)" }
         guard let sim = m.similarity else { return "Voice match: checking… · \(gate)" }
-        return String(format: "Voice match %.2f · %@ · %@", sim, sim >= m.threshold ? "you" : "not you", gate)
+        return GateRules.readoutLine(similarity: sim, countsAsHim: m.countsAsHim, provisional: m.provisional,
+                                     closerTo: m.closerToOther.map { otherLabel($0) ?? "another voice" }, open: m.open)
     }
 }

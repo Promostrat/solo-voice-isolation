@@ -1,0 +1,198 @@
+// Gate-level test of "other voices to reject" (1.5.0): the real VoiceGate with the real speech
+// models and synthetic macOS voices ("Fred" plays the owner, "Ralph" a colleague with a similar
+// voice). Run it with Tests/voice_gate_test.sh, which makes the voices and builds this.
+// Checks (review 1.5.0, I5 and C1):
+//   - a trained colleague is used by the speaker gate (his file is shut out);
+//   - the owner's own speech isn't vetoed;
+//   - the owner talking with the colleague over him 3 dB quieter keeps (almost) everything the
+//     gate keeps without colleagues (a colleague can't close a stretch confirmed as his);
+//   - with no colleagues the speaker gate's output is byte-identical to the 1.4.2 gate (7cba1ea,
+//     onset at 9 dB), also when colleagues are swapped out to none;
+//   - turn-taking: a trained colleague replying 150 ms after him is cut well below what passes
+//     with nobody trained (the confirmation lapse), while his own share stays (round 2, N1);
+//   - the Level gate ignores other voices (byte-identical output);
+//   - swapping colleagues into a running gate (setOthers) equals building it with them;
+//   - with real profiles, the guard uses the colleague and refuses a recording of the owner.
+import AVFoundation
+import Foundation
+
+/// Stand-in for the app's diagnostics (nothing is written to the app's folder).
+enum Diag {
+    static var directory = FileManager.default.temporaryDirectory
+    static func note(_ m: String) {}
+    static func error(_ m: String) { FileHandle.standardError.write(Data(("error: " + m + "\n").utf8)) }
+}
+
+@main
+enum VoiceGateTest {
+    static var failures = 0
+
+    static func check(_ ok: Bool, _ what: String, line: Int = #line) {
+        if !ok {
+            failures += 1
+            print("FAIL (line \(line)): \(what)")
+        } else {
+            print("ok: \(what)")
+        }
+    }
+
+    static func readWAV(_ path: String) -> [Float] {
+        guard let f = try? AVAudioFile(forReading: URL(fileURLWithPath: path)),
+              let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
+              (try? f.read(into: b)) != nil, f.processingFormat.sampleRate == 48000 else {
+            print("FAIL: can't read \(path)"); exit(1)
+        }
+        return Array(UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength)))
+    }
+
+    struct Run {
+        var output: [Float]
+        var open: Double
+        var vetoes: Int
+        var windows: Int
+    }
+
+    static func run(_ kind: VoiceGate.Kind, _ ref: VoiceGate.Reference, _ x: [Float], models: URL,
+                    embedder: SpeakerEmbedder, swapIn: [OtherVoiceRef]? = nil) -> Run {
+        guard let live = LiveSpeechDetector(model: models.appendingPathComponent("silero_vad.onnx")),
+              let gate = VoiceGate(kind: kind, reference: ref, detector: live, embedder: embedder) else {
+            print("FAIL: gate"); exit(1)
+        }
+        if let swapIn { gate.setOthers(swapIn) }
+        let padded = x + [Float](repeating: 0, count: 48000 / 2 + 48000 * 3 / 10)
+        let chunk = 80 * 48
+        var out: [Float] = []
+        var i = 0
+        while i + chunk <= padded.count { out += gate.process(Array(padded[i..<i + chunk])); i += chunk }
+        return Run(output: out, open: gate.openFraction, vetoes: gate.otherVetoes, windows: gate.embeddingsRun)
+    }
+
+    static func main() {
+        let models = URL(fileURLWithPath: CommandLine.arguments[1])
+        let dir = CommandLine.arguments[2]
+        func wav(_ n: String) -> [Float] { readWAV("\(dir)/\(n).wav") }
+        guard let embedder = SpeakerEmbedder(model: models.appendingPathComponent("speaker.onnx"), threads: 1),
+              let detector = SpeechDetector(model: models.appendingPathComponent("silero_vad.onnx")) else {
+            print("FAIL: models"); exit(1)
+        }
+        func profile(_ x: [Float]) -> VoiceProfile {
+            guard case let .success(p) = VoiceProfile.build(sample48k: Array(x.prefix(48000 * 30)), embedder: embedder, detector: detector) else {
+                print("FAIL: profile"); exit(1)
+            }
+            return p
+        }
+        let ownerTrain = wav("Fred1"), owner = profile(ownerTrain)
+        let colleague = profile(wav("Ralph1"))
+        let ownerAgain = profile(wav("Fred3")) // a "colleague" recording that is really him
+        guard case var .success(ref) = VoiceGate.reference(sample48k: ownerTrain, voiceProfile: { .success(owner) }) else {
+            print("FAIL: reference"); exit(1)
+        }
+        print(String(format: "owner threshold %.3f; colleague likeness %.2f", owner.threshold,
+                     GateRules.likeness(colleague.embedding, owner.embedding)))
+
+        // The guard on real profiles: the colleague is used; a recording of him is not.
+        let ownerVoice = GateRules.OwnerVoice(embedding: owner.embedding, windows: owner.checkEmbeddings,
+                                              windowSimilarities: owner.checkSimilarities)
+        check(owner.checkEmbeddings.count == owner.checkWindows && owner.checkSimilarities.count == owner.checkWindows,
+              "his profile keeps his \(owner.checkWindows) check windows for the guard")
+        let colleagueUse = GateRules.use(of: .init(id: "c", embedding: colleague.embedding, poorQuality: colleague.quality == .poor), owner: ownerVoice)
+        check(colleagueUse == .usable, "the colleague's profile is usable (\(colleagueUse))")
+        let himUse = GateRules.use(of: .init(id: "h", embedding: ownerAgain.embedding, poorQuality: false), owner: ownerVoice)
+        check(himUse != .usable, "a 'colleague' recording of him is refused (\(himUse))")
+        check(GateRules.usableOtherVoices([.init(id: "c", embedding: colleague.embedding, poorQuality: false)], owner: nil).isEmpty,
+              "without his profile no colleague reaches the gate")
+
+        let others = [OtherVoiceRef(id: "c", embedding: colleague.embedding)]
+        var withOthers = ref
+        withOthers.others = others
+        ref.others = []
+
+        // A trained colleague is used: his file is shut out.
+        let colTest = wav("Ralph2")
+        let colAlone = run(.speaker, ref, colTest, models: models, embedder: embedder)
+        let colRejected = run(.speaker, withOthers, colTest, models: models, embedder: embedder)
+        print(String(format: "colleague file open: %.1f%% without colleagues, %.1f%% with", colAlone.open * 100, colRejected.open * 100))
+        check(colAlone.open > 0.3, "the synthetic colleague is close enough to leak without colleagues (sanity)")
+        check(colRejected.open < 0.1 && colRejected.vetoes > 0, "with the colleague trained, his speech is shut out")
+
+        // The setOthers path (colleagues changing while the gate runs) equals building with them.
+        let swapped = run(.speaker, ref, colTest, models: models, embedder: embedder, swapIn: others)
+        check(swapped.output == colRejected.output, "colleagues swapped in place give the same output as a rebuilt gate")
+
+        // His own speech isn't vetoed.
+        let me = wav("Fred2")
+        let meAlone = run(.speaker, ref, me, models: models, embedder: embedder)
+        let meWith = run(.speaker, withOthers, me, models: models, embedder: embedder)
+        print(String(format: "owner file open: %.1f%% without colleagues, %.1f%% with (%d vetoes)", meAlone.open * 100, meWith.open * 100, meWith.vetoes))
+        check(meWith.open >= meAlone.open - 0.005, "his own speech is kept as without colleagues")
+
+        // C1: the colleague talking over him 3 dB quieter.
+        let n = min(me.count, colTest.count)
+        let g = powf(10, -3 / 20)
+        let mix = (0..<n).map { me[$0] + g * colTest[$0] }
+        let mixAlone = run(.speaker, ref, mix, models: models, embedder: embedder)
+        let mixWith = run(.speaker, withOthers, mix, models: models, embedder: embedder)
+        print(String(format: "overlap (colleague -3 dB) open: %.1f%% without colleagues, %.1f%% with (%d vetoes)",
+                     mixAlone.open * 100, mixWith.open * 100, mixWith.vetoes))
+        check(mixWith.open >= mixAlone.open - 0.03,
+              "with a colleague talking over him, the gate keeps what it keeps without colleagues (within 3 points)")
+
+        // No colleagues = 1.4.2 (onset 9), byte for byte; swapping colleagues out gives the same.
+        let ref142 = VoiceGate142.Reference(speechLevelDB: ref.speechLevelDB, voice: owner)
+        for (name, x) in [("owner", me), ("colleague", colTest), ("overlap", mix)] {
+            guard let live = LiveSpeechDetector(model: models.appendingPathComponent("silero_vad.onnx")),
+                  let old = VoiceGate142(kind: .speaker, reference: ref142, detector: live, embedder: embedder) else {
+                print("FAIL: 1.4.2 gate"); exit(1)
+            }
+            let padded = x + [Float](repeating: 0, count: 48000 / 2 + 48000 * 3 / 10)
+            var out: [Float] = []
+            var i = 0
+            while i + 3840 <= padded.count { out += old.process(Array(padded[i..<i + 3840])); i += 3840 }
+            let new = name == "owner" ? meAlone.output : name == "colleague" ? colAlone.output : mixAlone.output
+            check(new == out, "no colleagues: speaker gate output byte-identical to 1.4.2 with onset 9 (\(name))")
+        }
+        let swappedOut = run(.speaker, withOthers, colTest, models: models, embedder: embedder, swapIn: [])
+        check(swappedOut.output == colAlone.output, "colleagues swapped out to none: identical to never having them")
+
+        // Turn-taking (N1): him 3 s, 150 ms gap, the colleague 3 s, five times each.
+        let sr = 48000, turn = 3 * sr, gap = sr * 150 / 1000
+        var talk: [Float] = []
+        var hisRanges: [Range<Int>] = [], theirRanges: [Range<Int>] = []
+        for k in 0..<5 {
+            let a = Array(me[(k * turn)..<min(me.count, (k + 1) * turn)])
+            let b = Array(colTest[(k * turn)..<min(colTest.count, (k + 1) * turn)])
+            hisRanges.append(talk.count..<(talk.count + a.count)); talk += a; talk += [Float](repeating: 0, count: gap)
+            theirRanges.append(talk.count..<(talk.count + b.count)); talk += b; talk += [Float](repeating: 0, count: gap)
+        }
+        func passed(_ r: Run, _ ranges: [Range<Int>]) -> Double {
+            // Output is the input delayed by the look-ahead; count speech samples that came out.
+            let d = 48000 * VoiceGate.lookAheadMs / 1000
+            var speech = 0, out = 0
+            for rg in ranges { for i in rg where abs(talk[i]) > 1e-3 {
+                speech += 1
+                if i + d < r.output.count, abs(r.output[i + d]) > 1e-6 { out += 1 }
+            } }
+            return speech == 0 ? 0 : Double(out) / Double(speech)
+        }
+        let turnsAlone = run(.speaker, ref, talk, models: models, embedder: embedder)
+        let turnsWith = run(.speaker, withOthers, talk, models: models, embedder: embedder)
+        let theirAlone = passed(turnsAlone, theirRanges), theirWith = passed(turnsWith, theirRanges)
+        let hisAlone = passed(turnsAlone, hisRanges), hisWith = passed(turnsWith, hisRanges)
+        print(String(format: "turns (150 ms gaps): colleague passes %.1f%% without colleagues, %.1f%% with; his %.1f%% / %.1f%%",
+                     theirAlone * 100, theirWith * 100, hisAlone * 100, hisWith * 100))
+        // Without the lapse (structural rule) this colleague's replies pass as with nobody trained.
+        check(theirWith <= theirAlone - 0.10, "a trained colleague replying right after him is cut by 10 points or more")
+        check(hisWith >= hisAlone - 0.06, "his own turns stay (within 6 points) as without colleagues")
+
+        // The Level gate ignores other voices.
+        let levelAlone = run(.level, ref, mix, models: models, embedder: embedder)
+        let levelWith = run(.level, withOthers, mix, models: models, embedder: embedder)
+        check(levelAlone.output == levelWith.output && levelWith.vetoes == 0, "the Level gate's output is identical with colleagues")
+
+        if failures > 0 {
+            print("voice_gate_test: \(failures) failure(s)")
+            exit(1)
+        }
+        print("voice_gate_test: all passed")
+    }
+}

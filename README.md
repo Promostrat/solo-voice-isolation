@@ -119,6 +119,35 @@ isn't running (quit or crashed), F18 goes straight to the dictating app as befor
 permission belongs to the app's signature: a build signed with a different identity has to be
 allowed again.
 
+### Other voices to reject (this fork 1.5.0+)
+
+With the **Speaker gate** (or Speaker gate + voice filter), a colleague whose voice is a bit like
+yours can sometimes count as you. Train the colleagues who talk near you, and a voice that sounds
+closer to one of them than to you is kept out:
+
+- **Settings > Voice training > Other voices to reject on <mic>**, then **Train another voice...**.
+  The window records 30 seconds through your mic: your colleague talks normally from where they
+  usually sit or stand (not into your mic), and you stay silent. Give them a name if you like
+  (it stays on this Mac and is never written to the log). Up to 6 per mic, counting ones not in
+  use; each mic has its own. A recording with too little speech isn't kept.
+- Each one shows how well the recording recognises them and whether it's in use. A recording
+  that is mostly you, or too weak, is never used, and says why.
+- Once you're talking, your own words come first: one mixed moment while you both talk can't cut
+  you. A colleague who keeps talking after you is kept out again after about half a second, but
+  roughly the first second of a reply that follows you with no pause still gets through (as it
+  did before this feature).
+- With nobody trained, other voices change nothing. The stricter first half-second (passed on
+  level only within 9 dB of your trained level, was 12) applies to everyone.
+- The panel's voice match line says "closer to Colleague 1" when a colleague's voice won.
+- **Delete** removes the recording and everything derived from it. The files live next to your
+  own training in `~/Library/Application Support/VoiceIsolator/` (`other-voices.json`,
+  `other-voice-48k-*.f32`, `other-voice-profile-*.json`), readable only by you, and never leave
+  the Mac.
+- Recordings already made (48 kHz mono WAV, on the same mic) can be imported **with the app
+  quit** (it refuses while the app runs):
+  `"Mac Voice Isolator.app/Contents/MacOS/VoiceIsolator" --import-other-voice file.wav --mic-name "<mic>" --label "<name>"`
+  (`--list-mics` lists the names).
+
 In this fork (1.3.0+) Voice Isolator Microphone only exists while the app is running: quit it (or if it crashes) and the mic disappears within a few seconds, so apps fall back to their next microphone instead of recording silence.
 
 ## Limits

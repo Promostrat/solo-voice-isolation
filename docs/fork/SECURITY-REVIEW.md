@@ -94,3 +94,31 @@ windows. That needs no Screen Recording permission (macOS leaves window titles o
 for apps without it; owner, layer and bounds are always present). Raycast's process ids come from
 `NSRunningApplication`. Measured cost: about 0.25 ms per look, 0.3% of one core at 10 Hz.
 
+## Addendum: 1.5.0 other voices to reject (15 Dec 2026)
+
+The app now stores **other people's voice recordings and voice prints** on this Mac: a recording
+of each colleague he trains (or imports), its voice profile (an averaged speaker embedding, from
+which the voice can be recognised but not recreated) and the name he types.
+- Where: `~/Library/Application Support/VoiceIsolator/`: `other-voices.json` (id, a hash of the
+  mic's UID, name, date, recording fingerprint), `other-voice-48k-<id>.f32` (raw audio),
+  `other-voice-profile-<fingerprint>.json` (profile), plus two empty lock files. Each file is
+  created owner-only (0600) from its first byte. Nothing is uploaded, synced by the app or sent
+  anywhere; the models run locally. His own profile now also keeps his 1 s training windows'
+  embeddings (same file, same permissions) for the check that a colleague can't mute him.
+- A recording with too little speech is checked before it is stored and isn't kept. Files the
+  list doesn't name (after a crash) are removed at launch. A list that can't be read is never
+  overwritten, so no recording is orphaned out of Settings' reach.
+- The names never go in the diagnostics log or the replay report (voices are numbered there);
+  the diagnostics report gives counts per mic only. Names are kept to one line without control
+  characters. The replay report's raw audio already held colleagues' voices before this change.
+- **How to delete:** Settings > Voice training > Delete next to each voice removes its recording,
+  its list entry and its profile. Or quit the app and delete `other-voices.json`,
+  `other-voice-48k-*.f32` and `other-voice-profile-*.json` from the folder above;
+  `scripts/uninstall.sh` removes the app's folder as for his own training.
+- Ask colleagues before recording them: the window tells him to have them talk, and the recording
+  is theirs to have deleted.
+- The command-line import (`--import-other-voice`) reads one WAV file he names and writes only the
+  files above. It refuses while the app runs (a lock the app holds for its life, and with the
+  app's own folder a running copy by bundle id), every flag must have a value (so a missing
+  `--data-dir` value can't fall back to the real folder), it starts no audio, driver ping or UI,
+  and it logs no name.

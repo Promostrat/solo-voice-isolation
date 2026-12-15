@@ -4,6 +4,143 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream; every change below is in the app or the scripts.
 
+## 1.5.0 (15 Dec 2026): other voices to reject; stricter first half-second
+
+Caleb's request: train the colleagues who talk near him, so a voice closer to theirs than to his
+is kept out. Evidence (15 Dec, his office audio, the app's own gate code): with the Speaker gate,
+a colleague beside him leaked about 1 s per 35 s, mostly from one voice match window just over his
+0.433 threshold; with the colleagues as "other voices" that leak went to 0.00 s per 35 s, measured
+with each colleague talking alone (with him talking too, see "Replies" below).
+
+- **Rule** (`GateRules.voiceMatch` and `GateRules.step`, used by the live gate and the replay
+  report): a voice match window counts as him only if his similarity is at or above his personal
+  threshold **and** no more than 0.05 below the best other voice's (`otherVoiceMargin` = -0.05:
+  a colleague must be at least 0.05 closer than he is to win). A constant, not a setting.
+- **His words come first once he is talking** (controller ruling): once a window of a stretch has
+  counted as him at his own threshold, a colleague stops it only by winning 2 windows in a row
+  that cleared his threshold (`confirmationLapseWindows` = 2; one mixed window while both talk
+  can't cut him); his own below-threshold windows stop it as in 1.4.2. On the review's synthetic
+  overlap bench this protected him strongly (colleague 3 dB under him at margin 0: 88% -> 62%
+  of his speech kept without it). On his real recordings (RESULTS-turns.md) it equals a never-
+  lapsing confirmation on overlap (his speech kept 89/79/59% with B at -6/-3/0 dB, against
+  87/76/59% with the plain veto) and costs nothing in first words (5 of 68 starts lose 100 ms or
+  more, 25 ms mean).
+- **Replies:** a never-lapsing confirmation let a colleague who scores like him and replies
+  inside the 400 ms hold pass as if nobody were trained (synthetic bench: 82.6% of the reply,
+  44.3% with the lapse after 2). On his real recordings, B replying after 150 ms: 30% of the
+  reply passes with the lapse, as with the plain veto (1.4.2: 34%). **Not fixed by any veto
+  rule, 1.4.2 included:** about 1 s of a colleague's reply with no gap still passes (B: 10.7 s of
+  29.8 s over ten replies), because the 1 s match window still holds his speech, plus the 300 ms
+  look-ahead and the 400 ms hold. A shorter window or hold would be the lever, at a cost to his
+  first words (not done).
+- **Margin evidence** (his real recordings, colleague B mixed over his holdout): his speech kept
+  89% / 84% / 87% (1.4.2 / margin 0.00 / -0.05) with B 6 dB under him, 79% / 76% / 76% at 3 dB
+  under, 59% / 57% / 59% at the same level; B alone leaked 0.98 s per 35 s with no colleagues
+  trained and 0.00 s with B trained, at both margins. Most of what overlap costs him is already
+  in 1.4.2 (his own match drops when another voice is mixed in), not the veto. The earlier claim
+  that "none of his speech was cut" held only for his solo speech at the tuned margins (-0.02,
+  -0.12); it is withdrawn.
+- **Fewer first words doubted when colleagues are trained:** the first voice match of each new
+  phrase (a shorter, lower-scoring snippet) needs 0.30 instead of his threshold while other voices
+  are trained; the colleague veto still applies. A phrase opened only on that lower bar has **no
+  hold**: if the next window isn't him, it closes at once, look-ahead included. On his real
+  recordings: his first-word loss 63 -> 25 ms per start (14 -> 5 of 68 starts losing 100 ms or
+  more; real starts 2 -> 0 of 8); an untrained visitor's leak 0.98 -> 1.23 s per 35 s (1.97 s if
+  the hold were kept). With no other voices, unchanged.
+- **No other voices trained = 1.4.2 apart from the 9 dB onset below:** the rules reduce to 1.4.2's
+  (pure test on a sweep), and the gate's output was bit-identical on synthetic files to the
+  7cba1ea gate with the same onset setting.
+- **Panel readout:** "Voice match 0.49 · closer to Colleague 1 · gate closed" when a colleague
+  won (names over 12 characters shortened); "you (first check)" for a phrase open only on the
+  lower first bar; "gate closing" while the gate plays out his last words after a match that
+  wasn't him (it never says "not you · gate open").
+- **Guard: a colleague recording that is mostly him is never used.** Main check: a profile with a
+  similarity of 0.75 or more to his own is refused (synthetic bench: same voice 0.98, 60% and 40%
+  him refused at 0.83+, 30% him 0.747 is used; with the confirmation rule its harm measured small,
+  96.4% / 88.3% of his speech kept with a colleague 6 / 3 dB under him, against 96.9% / 88.3%).
+  Backstop: his own 1 s training windows (now kept in his voice profile, with each one's
+  leave-one-out score) are scored against the colleague's profile with the gate's rule; more than
+  2% vetoed refuses it (it never fired on the bench). Also refused: a profile rated poor, and
+  anything on a mic without his own checked training. Settings, the
+  training window, the import and the log say which (never "sounds like you" when it wasn't
+  compared). His voice profile format moved to version 2, so it is rebuilt once after install
+  (a few seconds in the background; the gate waits for it, saying so, as for a new training).
+- **Cost:** the other voices' profiles are built once (in the background, cached); per voice
+  match window the gate adds one cosine per other voice into a preallocated buffer (no
+  allocation on the processing thread). Measured on the synthetic bench with 2 other voices: about
+  2.0 µs per window (3.8 to 5.2 µs before the buffer was preallocated) against about 60 ms for
+  the window's embedding (under 0.01%), so no added latency. The session summary logs the measured figure. Training, deleting or a check finishing
+  swaps the colleagues into the running gate without rebuilding it, so a dictation in progress
+  and the voice filter carry on.
+- **Settings > Voice training > Other voices to reject on <mic>:** the list for the mic in use (up
+  to 6, counting ones not in use; Settings says so), each with a name he can edit (saved on Enter
+  or when he clicks away; one line, control characters removed; default "Colleague 1"...; stays on
+  the Mac, never logged), how well its training recognises them, whether it is in use and its
+  likeness to him, and Delete. "Train another voice..." opens the training window in colleague
+  mode: 30 s on his mic, the colleague talking normally from where they sit or stand (not into
+  the mic), him silent. The recording is checked before it is stored: one with too little speech
+  is not kept. A level floor of -54 dBFS RMS instead of his -46 (a colleague reaches the mic
+  about 10 dB quieter). Only the speaker gates use them; Settings says so on other modes.
+- **Storage:** next to his training in `~/Library/Application Support/VoiceIsolator/`, every
+  file owner-only from its first byte: `other-voices.json` (id, a hash of the mic's UID, name,
+  date, recording fingerprint), `other-voice-48k-<id>.f32` (raw 48 kHz float, like his) and
+  `other-voice-profile-<fingerprint>.json` (never the same name as his own profiles). Delete
+  removes all three. A list that exists but can't be read refuses every change (it is never
+  treated as empty) and Settings says so; changes to the list are made under a file lock
+  (`other-voices.lock`); at launch, recordings and profiles the list doesn't name are removed
+  (count logged). Nothing leaves the Mac.
+- **Replay report:** the speaker gate configurations use the mic's usable other voices as live,
+  and the report says how many were trained and used and how many windows they vetoed.
+  Who-is-speaking labels still use his voice match alone.
+- **Log** (never the names): "other voice 2 recorded / trained / checked / deleted / not saved",
+  with quality, likeness and whether it is in use; "only my voice: Speaker gate ready, 2 other
+  voice(s) to reject"; the session summary adds "other voices 2: vetoed N voice match windows
+  (check x µs per window)" when used.
+- **Command-line import** (so the colleague recordings already made on his mic needn't be made
+  again): `"Mac Voice Isolator.app/Contents/MacOS/VoiceIsolator" --import-other-voice <file.wav>
+  (--mic-name <name> | --mic-uid <uid>) [--label <text>]`, `--list-mics` for the names. 48 kHz mono
+  WAV only; the same checks, profile, guard, storage and limit as the training window; uses the
+  whole file up to 60 s (the window records 30 s) and never applies noise removal. Prints the
+  quality and whether it is used; exits 0 when in use, 3 when saved but not usable, 64 on a bad
+  argument (every flag needs a value), 65 on a bad or unusable file (nothing kept), 74 when the
+  list can't be read, 75 while the app runs. The app holds `app-running.lock` (shared) for its
+  whole life and the import needs it exclusively, so neither can write beside the other. An app
+  started during an import waits for it in the background, up to 30 s, with other voices unused
+  and Settings saying so; if the import is still running then, other voices stay off for that
+  session (logged, and said in Settings). A lock file that can't be opened is logged as that. With the app's own folder (compared by file identity,
+  not path text) a running copy of the app is refused too; that also covers 1.4.2, which doesn't
+  hold the lock. It runs before the app starts anything: no driver ping, audio, window or menu
+  bar item; its log lines are flushed before it exits. `--data-dir <folder>` writes (and logs)
+  there instead (tests only).
+- **Stricter first half-second (controller ruling, applies to everyone):** before the first voice
+  match of a fresh stretch of speech, the Speaker gate now passes audio within **9 dB** of his
+  trained speech level (was 12; `GateRules.onsetWindowDB`). On his real dictation (8 phrase
+  starts) and a 35 s holdout (68 starts), 9 dB lost 0 ms of his first words at his normal level
+  (his starts sit +0.2 to +9.6 dB against the training, the quietest -2.8 dB), and it roughly
+  halves onset leakage from quieter colleagues (A 281 to 143 ms per start, B 269 to 157). If he
+  starts 9 to 12 dB below his training level, those first words now wait for the voice match.
+- Tests:
+  - `Tests/other_voices_test.swift` (pure): the rule (no other voices = 1.4.2 on a sweep, a
+    colleague who wins closes, the margin at -0.05 / 0 / +0.1 / -0.1); the stretch rules (1.4.2's
+    transitions; one colleague window can't close a confirmed stretch, two vetoed in a row lapse
+    it, at K=2/3/0; his own low score still stops it; a lowered first match closes at once if the
+    next window isn't him); the readout never says
+    "not you · gate open"; the onset at 9 dB; the guard (2% boundary, 0.75 boundary, poor, no
+    profile of his, size, a 30%-him profile refused); labels (one line, no control characters);
+    the import's arguments (`--data-dir` without a value is an error); the store (round trip,
+    rename, delete with its profile, owner-only files, no mic UID in clear, mics kept apart, the
+    cap, an unreadable list refuses changes, a failed list write leaves no recording, four
+    parallel writers lose nothing, the sweep, the app-running lock). 22 of 22 mutants killed.
+  - `Tests/voice_gate_test.sh` (the real VoiceGate and models, synthetic `say` voices, about 1.5
+    min): a trained colleague is shut out (76% -> 1% open); his own speech isn't vetoed; with the
+    colleague talking over him 3 dB quieter the gate keeps what it keeps without colleagues (fails
+    on the review-time behaviour: 87.7% -> 70.7%); the Level gate's output is identical with
+    colleagues; colleagues swapped into a running gate equal a rebuilt one; on real profiles the
+    guard uses the colleague and refuses a recording of him; with no colleagues the speaker gate's
+    output is byte-identical to the 1.4.2 gate (built from commit 7cba1ea with the onset at 9);
+    turn-taking with 150 ms gaps: the colleague's replies drop from 86.9% to 68.2% passed (fails
+    with the lapse switched off: 86.9%), his own turns 99.7% -> 97.6%.
+
 ## 1.4.2 (15 Dec 2026): "dictating" means Raycast's dictation indicator is up
 
 - **Live finding:** the hold worked ("F18 stop held 640 ms (audio delivered)" at 13:56:36), but

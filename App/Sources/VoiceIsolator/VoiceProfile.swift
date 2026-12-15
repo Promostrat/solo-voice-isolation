@@ -19,7 +19,8 @@ import Foundation
 ///     the replay report use.
 struct VoiceProfile: Codable, Equatable {
     /// Bumped when the way a profile is built changes, so cached ones are rebuilt.
-    static let currentVersion = 1
+    /// 2 (1.5.0): keeps his 1 s check windows (embeddings and scores) for the other-voice guard.
+    static let currentVersion = 2
 
     static let referenceWindowMs = 1500
     static let referenceHopMs = 750
@@ -49,6 +50,11 @@ struct VoiceProfile: Codable, Equatable {
     /// Leave-one-out similarity of his 1 s windows: median and 10th percentile.
     var matchMedian: Float
     var matchLow: Float
+    /// His 1 s check windows (unit length) and each one's leave-one-out similarity to him, in
+    /// the same order: the other-voice guard scores them against a colleague's profile
+    /// (`GateRules.ownerVetoShare`). Since version 2.
+    var checkEmbeddings: [[Float]] = []
+    var checkSimilarities: [Float] = []
     /// Similarity at or above which a voice counts as his, for this training. Computed, not
     /// stored, so a cached profile always follows the current rule.
     var threshold: Float { Self.personalThreshold(low: matchLow) }
@@ -178,6 +184,7 @@ struct VoiceProfile: Codable, Equatable {
         // Check windows, each against the reference windows that don't overlap it.
         let chkLen = rate * checkWindowMs / 1000, chkHop = rate * checkHopMs / 1000
         var sims: [Float] = []
+        var checkEmbeddings: [[Float]] = []
         start = 0
         while start + chkLen <= speech.count {
             let lo = start, hi = start + chkLen
@@ -189,10 +196,12 @@ struct VoiceProfile: Codable, Equatable {
             }
             if used >= 2, let v = embedder.embedding(speech[lo..<hi]) {
                 sims.append(SpeakerEmbedder.cosine(v, others))
+                checkEmbeddings.append(unit(v))
             }
             start += chkHop
         }
         guard sims.count >= minCheckWindows else { return .failure(.tooLittleSpeech(seconds: seconds)) }
+        let checkSimilarities = sims
         sims.sort()
         let med = sims.count % 2 == 1 ? sims[sims.count / 2] : (sims[sims.count / 2 - 1] + sims[sims.count / 2]) / 2
         let low = sims[Int(Double(sims.count - 1) * 0.1)]
@@ -211,18 +220,13 @@ struct VoiceProfile: Codable, Equatable {
         return .success(VoiceProfile(
             version: currentVersion, sampleKey: key(for: sample48k), embedding: unit(sum),
             referenceWindows: e.count, checkWindows: sims.count, matchMedian: med, matchLow: low,
+            checkEmbeddings: checkEmbeddings, checkSimilarities: checkSimilarities,
             speechSeconds: seconds,
             speechPeakDB: dB(speechPeak), maxPeakDB: dB(maxPeak)))
     }
 
-    /// FNV-1a 64 over the sample's 32-bit words plus its length.
-    static func key(for sample: [Float]) -> String {
-        var hash: UInt64 = 0xcbf29ce484222325
-        sample.withUnsafeBytes { raw in
-            for w in raw.bindMemory(to: UInt32.self) { hash = (hash ^ UInt64(w)) &* 0x100000001b3 }
-        }
-        return String(format: "%016llx-%d", hash, sample.count)
-    }
+    /// FNV-1a 64 over the sample's 32-bit words plus its length (`OtherVoices.sampleKey`).
+    static func key(for sample: [Float]) -> String { OtherVoices.sampleKey(sample) }
 
     static func unit(_ v: [Float]) -> [Float] {
         var n: Float = 0
@@ -250,13 +254,21 @@ enum VoiceProfileStore {
     /// Settable so a test harness never touches the app's folder.
     static var directory: URL = Diag.directory
 
+    /// Whose profile: his own (`voice-profile-<key>.json`, as before) or an other voice's
+    /// (`other-voice-profile-<key>.json`, 1.5.0). Separate names, so deleting a colleague can
+    /// never remove or block his own profile, even for an identical recording (review M8).
+    enum Kind: String {
+        case owner = "voice-profile-"
+        case other = "other-voice-profile-"
+    }
+
     /// One build at a time, so two requests for the same training never build it twice
     /// side by side (the second finds the first's result).
     private static let buildLock = NSLock()
     /// Guards the state below and every profile file write or delete.
     private static let stateLock = NSLock()
     /// Trainings deleted or replaced: a build still running for one of them must not write
-    /// its profile afterwards.
+    /// its profile afterwards. Keyed by kind and fingerprint.
     private static var forgotten: Set<String> = []
     /// Failed builds, remembered for this run so a bad training isn't rebuilt at every
     /// dictation start.
@@ -265,16 +277,18 @@ enum VoiceProfileStore {
     /// Background builds (`ensure`), one at a time.
     private static let buildQueue = DispatchQueue(label: "VoiceIsolator.VoiceProfile", qos: .utility)
 
-    static func url(key: String) -> URL {
-        directory.appendingPathComponent("voice-profile-\(key).json")
+    static func url(key: String, kind: Kind = .owner) -> URL {
+        directory.appendingPathComponent("\(kind.rawValue)\(key).json")
     }
 
-    static func cached(for sample: [Float]) -> VoiceProfile? {
-        cached(key: VoiceProfile.key(for: sample))
+    private static func slot(_ key: String, _ kind: Kind) -> String { kind.rawValue + key }
+
+    static func cached(for sample: [Float], kind: Kind = .owner) -> VoiceProfile? {
+        cached(key: VoiceProfile.key(for: sample), kind: kind)
     }
 
-    private static func cached(key: String) -> VoiceProfile? {
-        guard let data = try? Data(contentsOf: url(key: key)),
+    private static func cached(key: String, kind: Kind) -> VoiceProfile? {
+        guard let data = try? Data(contentsOf: url(key: key, kind: kind)),
               let p = try? JSONDecoder().decode(VoiceProfile.self, from: data),
               p.version == VoiceProfile.currentVersion, p.sampleKey == key
         else { return nil }
@@ -284,22 +298,22 @@ enum VoiceProfileStore {
     /// What is known without building: the cached profile, a failure remembered from this
     /// run, or nil (not checked yet). Cheap enough for the processing thread (one small
     /// file read and the fingerprint of the sample).
-    static func known(for sample: [Float]) -> Result<VoiceProfile, VoiceProfile.Failure>? {
+    static func known(for sample: [Float], kind: Kind = .owner) -> Result<VoiceProfile, VoiceProfile.Failure>? {
         let key = VoiceProfile.key(for: sample)
-        if let p = cached(key: key) { return .success(p) }
+        if let p = cached(key: key, kind: kind) { return .success(p) }
         stateLock.lock()
         defer { stateLock.unlock() }
-        return failures[key].map { .failure($0) }
+        return failures[slot(key, kind)].map { .failure($0) }
     }
 
     /// Writes the profile unless its training has been deleted or replaced meanwhile.
     /// Returns whether it was written.
     @discardableResult
-    static func save(_ p: VoiceProfile) -> Bool {
+    static func save(_ p: VoiceProfile, kind: Kind = .owner) -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
-        guard !forgotten.contains(p.sampleKey) else { return false }
-        let file = url(key: p.sampleKey)
+        guard !forgotten.contains(slot(p.sampleKey, kind)) else { return false }
+        let file = url(key: p.sampleKey, kind: kind)
         var ok = false
         if let data = try? JSONEncoder().encode(p) {
             let tmp = file.path + ".tmp"
@@ -322,29 +336,33 @@ enum VoiceProfileStore {
 
     /// The training is deleted or replaced: remove its profile now, and make sure a build
     /// still running for it can't write one later.
-    static func forget(_ sample: [Float]) {
-        let key = VoiceProfile.key(for: sample)
+    static func forget(_ sample: [Float], kind: Kind = .owner) {
+        forget(key: VoiceProfile.key(for: sample), kind: kind)
+    }
+
+    static func forget(key: String, kind: Kind) {
         stateLock.lock()
-        forgotten.insert(key)
-        failures[key] = nil
-        try? FileManager.default.removeItem(at: url(key: key))
+        forgotten.insert(slot(key, kind))
+        failures[slot(key, kind)] = nil
+        try? FileManager.default.removeItem(at: url(key: key, kind: kind))
         stateLock.unlock()
     }
 
     /// A new training is saved: its profile may be written (in case it was forgotten before).
-    static func allow(_ sample: [Float]) {
+    static func allow(_ sample: [Float], kind: Kind = .owner) {
         stateLock.lock()
-        forgotten.remove(VoiceProfile.key(for: sample))
+        forgotten.remove(slot(VoiceProfile.key(for: sample), kind))
         stateLock.unlock()
     }
 
     /// The cached profile, or a new one built with the given models (and cached); failures
     /// are remembered for this run. Blocking: never call it on the processing thread. Without
     /// the models it fails loudly; it never falls back to a weaker method.
-    static func loadOrBuild(sample: [Float], embedder: SpeakerEmbedder?, vadModel: URL?) -> Result<VoiceProfile, VoiceProfile.Failure> {
+    static func loadOrBuild(sample: [Float], embedder: SpeakerEmbedder?, vadModel: URL?,
+                            kind: Kind = .owner) -> Result<VoiceProfile, VoiceProfile.Failure> {
         buildLock.lock()
         defer { buildLock.unlock() }
-        if let k = known(for: sample) { return k }
+        if let k = known(for: sample, kind: kind) { return k }
         let result: Result<VoiceProfile, VoiceProfile.Failure>
         if let embedder, let vadModel, let detector = SpeechDetector(model: vadModel) {
             result = VoiceProfile.build(sample48k: sample, embedder: embedder, detector: detector)
@@ -352,10 +370,10 @@ enum VoiceProfileStore {
             result = .failure(.modelsMissing)
         }
         switch result {
-        case let .success(p): save(p)
+        case let .success(p): save(p, kind: kind)
         case let .failure(f):
             stateLock.lock()
-            failures[VoiceProfile.key(for: sample)] = f
+            failures[slot(VoiceProfile.key(for: sample), kind)] = f
             stateLock.unlock()
         }
         return result
@@ -364,12 +382,12 @@ enum VoiceProfileStore {
     /// Builds the profile in the background if it isn't known yet (with its own one-thread
     /// models: the app's loaded ones belong to the processing thread). `completion` runs on
     /// the build queue.
-    static func ensure(sample: [Float], speakerModel: URL?, vadModel: URL?,
+    static func ensure(sample: [Float], speakerModel: URL?, vadModel: URL?, kind: Kind = .owner,
                        completion: ((Result<VoiceProfile, VoiceProfile.Failure>) -> Void)? = nil) {
         buildQueue.async {
-            if let k = known(for: sample) { completion?(k); return }
+            if let k = known(for: sample, kind: kind) { completion?(k); return }
             let embedder = speakerModel.flatMap { SpeakerEmbedder(model: $0, threads: 1) }
-            completion?(loadOrBuild(sample: sample, embedder: embedder, vadModel: vadModel))
+            completion?(loadOrBuild(sample: sample, embedder: embedder, vadModel: vadModel, kind: kind))
         }
     }
 }

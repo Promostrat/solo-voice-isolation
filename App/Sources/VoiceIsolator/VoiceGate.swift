@@ -93,10 +93,11 @@ final class VoiceGate {
     static let levelHysteresisDB: Float = 3
     /// Speaker gate, before the first voice match of a fresh stretch of speech (its first
     /// 0.5 s): open if within this many dB of his typical level. Wider than the level gate's
-    /// window, because the voice match corrects it moments later: a colleague can leak at
-    /// most ~0.2 s, while his own first word is kept even when he speaks well below his
-    /// training level (with 6 dB, his first 300 ms lost ~9 dB once he spoke 9 dB quieter).
-    static let firstMomentsWindowDB: Float = 12
+    /// window, because the voice match corrects it moments later, while his own first word is
+    /// kept even when he speaks below his training level (with 6 dB, his first 300 ms lost
+    /// ~9 dB once he spoke 9 dB quieter). 9 dB since 1.5.0 (was 12): the evidence and the rule
+    /// itself are in `GateRules.onsetWindowDB` / `onsetPasses`.
+    static let firstMomentsWindowDB: Float = GateRules.onsetWindowDB
     /// The similarity at or above which a voice counts as his is personal: it comes from his
     /// training on each mic (`VoiceProfile.personalThreshold`, used by the replay report too).
     static let embedEveryMs = 250
@@ -115,6 +116,9 @@ final class VoiceGate {
         /// level-only reference.
         var voice: VoiceProfile?
         var embedding: [Float]? { voice?.embedding }
+        /// Other voices to reject on this mic (1.5.0), already checked against his voice
+        /// (`GateRules.usableOtherVoices`). Empty: the speaker gate behaves exactly as in 1.4.2.
+        var others: [OtherVoiceRef] = []
     }
 
     /// His typical speech level (median short-term level of the speech in the training
@@ -152,7 +156,8 @@ final class VoiceGate {
     }
 
     let kind: Kind
-    let reference: Reference
+    /// His voice on this mic; its `others` can be swapped in place (`setOthers`).
+    private(set) var reference: Reference
     private let detector: LiveSpeechDetector?
     private let embedder: SpeakerEmbedder?
     private let downsampler: StreamResampler
@@ -167,7 +172,6 @@ final class VoiceGate {
     private let fadeStep = 1 / Float(VoiceGate.rate * VoiceGate.fadeMs / 1000)
     private let openDB: Float
     private let closeDB: Float
-    private let nearDB: Float
     /// Speaker gate: his personal threshold (from his training).
     let speakerThreshold: Float
 
@@ -191,9 +195,13 @@ final class VoiceGate {
     private var detectorWasOn = false
 
     // Speaker gate: the current stretch of speech (gaps shorter than the hold join up).
-    private enum Verdict { case unknown, him, notHim }
     private var runStart = 0
-    private var verdict = Verdict.unknown
+    /// The current stretch's verdict and whether it is confirmed as his (GateRules.Stretch).
+    private var stretch = GateRules.Stretch()
+    private var verdict: GateRules.Verdict { stretch.verdict }
+    /// Similarities to the other voices, one slot each, reused every window (no allocation on
+    /// the processing thread).
+    private var otherSims: [Float] = []
     private var lastEmbedFrame = Int.min / 2
 
     // Output side.
@@ -210,6 +218,15 @@ final class VoiceGate {
     private(set) var similarities: [Float] = []
     /// The newest similarity of the current stretch of speech (nil until the first match).
     private var currentSimilarity: Float?
+    /// The other voice that won the newest match of the current stretch (its id), if any.
+    private var currentCloserTo: String?
+    /// Voice match windows over his threshold that an other voice vetoed (1.5.0): windows
+    /// 1.4.2 would have counted as him.
+    private(set) var otherVetoes = 0
+    /// Nanoseconds spent on the other-voice comparisons, and how many windows had them
+    /// (to confirm they add no latency).
+    private(set) var otherCompareNanos: UInt64 = 0
+    private(set) var otherCompareWindows = 0
 
     /// nil if the gate can't work: the speaker gate needs the detector, the embedder and an
     /// embedding of his voice. The level gate works without the detector (level only).
@@ -223,8 +240,8 @@ final class VoiceGate {
         self.downsampler = rs
         openDB = reference.speechLevelDB - Self.levelWindowDB
         closeDB = openDB - Self.levelHysteresisDB
-        nearDB = reference.speechLevelDB - Self.firstMomentsWindowDB
         speakerThreshold = reference.voice?.threshold ?? 1
+        otherSims = [Float](repeating: 0, count: reference.others.count)
         ringSize = aheadFrames + holdFrames + leadFrames + 4
         speech = [Bool](repeating: false, count: ringSize)
         loud = speech
@@ -255,9 +272,10 @@ final class VoiceGate {
         lastSpeechFrame = Int.min / 2
         detectorWasOn = false
         runStart = 0
-        verdict = .unknown
+        stretch = GateRules.Stretch()
         lastEmbedFrame = Int.min / 2
         currentSimilarity = nil
+        currentCloserTo = nil
         outFrame = -1
         outTarget = false
         gain = 0
@@ -317,6 +335,12 @@ final class VoiceGate {
         var similarity: Float?
         var threshold: Float
         var open: Bool
+        /// The other voice (its id) the newest match was closer to; nil when none or none trained.
+        var closerToOther: String? = nil
+        /// The newest match counted as him (with any colleague veto and the first-match bar).
+        var countsAsHim = false
+        /// Open only on the lowered first-match bar, not yet confirmed at his own threshold.
+        var provisional = false
     }
 
     /// Cheap (a few comparisons); safe to call after every block on the processing thread.
@@ -324,7 +348,9 @@ final class VoiceGate {
         let hearing = framesDone > 0 && framesDone - 1 - lastSpeechFrame <= holdFrames
         return LiveMatch(usesVoiceMatch: kind == .speaker, hearingSpeech: hearing,
                          similarity: hearing ? currentSimilarity : nil,
-                         threshold: speakerThreshold, open: lastBlockOpen)
+                         threshold: speakerThreshold, open: lastBlockOpen,
+                         closerToOther: hearing ? currentCloserTo : nil,
+                         countsAsHim: stretch.verdict == .him, provisional: stretch.provisional)
     }
 
     // MARK: Decisions
@@ -348,7 +374,7 @@ final class VoiceGate {
         let isLoud = levelDB >= openDB || (lastLoud && levelDB >= closeDB)
         lastLoud = isLoud
         loud[slot(f)] = isLoud
-        nearHim[slot(f)] = levelDB >= nearDB
+        nearHim[slot(f)] = GateRules.onsetPasses(levelDB: levelDB, speechLevelDB: reference.speechLevelDB)
 
         // Speech detector, on this frame's share of the 16 kHz audio.
         // (Without a detector, the level gate treats loud frames as speech.)
@@ -372,9 +398,10 @@ final class VoiceGate {
             // A gap longer than the hold starts a fresh stretch of speech.
             if first - lastSpeechFrame > holdFrames {
                 runStart = first
-                verdict = .unknown
+                stretch = GateRules.Stretch()
                 lastEmbedFrame = Int.min / 2
                 currentSimilarity = nil
+                currentCloserTo = nil
             }
             lastSpeechFrame = f
         }
@@ -413,23 +440,44 @@ final class VoiceGate {
         let sim = SpeakerEmbedder.cosine(e, ref)
         similarities.append(sim)
         currentSimilarity = sim
-        let now: Verdict = sim >= speakerThreshold ? .him : .notHim
-        guard now != verdict else { return }
-        let was = verdict
-        verdict = now
+        // Him or not, window by window (GateRules.step: with no other voices exactly 1.4.2;
+        // other voices can't close a stretch already confirmed as his; a stretch opened only on
+        // the lowered first-match bar closes at once if the next window isn't him).
+        let others = reference.others
+        let step: GateRules.Step
+        if others.isEmpty {
+            step = GateRules.step(&stretch, ownerSimilarity: sim, personalThreshold: speakerThreshold, otherSimilarities: [])
+        } else {
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            for i in others.indices { otherSims[i] = SpeakerEmbedder.cosine(e, others[i].embedding) }
+            step = GateRules.step(&stretch, ownerSimilarity: sim, personalThreshold: speakerThreshold, otherSimilarities: otherSims)
+            otherCompareNanos += DispatchTime.now().uptimeNanoseconds - t0
+            otherCompareWindows += 1
+            if step.decision.vetoed { otherVetoes += 1 }
+        }
+        currentCloserTo = step.decision.closerTo.map { others[$0].id }
         let oldest = max(runStart, framesDone - ringSize)
-        switch (was, now) {
-        case (_, .him):
+        switch step.action {
+        case .openLookAhead:
             // His voice: open what the level rule kept shut and hasn't gone out yet.
             for k in max(oldest, f - aheadFrames)...f { open[slot(k)] = speech[slot(k)] }
-        case (.unknown, .notHim):
-            // Someone else from the start: close this stretch, hold included.
+        case .closeStretch:
+            // Someone else from the start (or a doubtful start not confirmed): close this
+            // stretch, look-ahead and hold included.
             for k in oldest...f { open[slot(k)] = false }
-        default:
+        case .none:
             // He was talking and the window now sounds like someone else: stop opening
             // new frames but leave his tail and the hold alone (never clip his words).
             break
         }
+    }
+
+    /// Swaps the other voices without rebuilding the gate (review M5): the current stretch, the
+    /// look-ahead and the voice filter carry on. Called by the processing thread between blocks.
+    func setOthers(_ others: [OtherVoiceRef]) {
+        reference.others = others
+        otherSims = [Float](repeating: 0, count: others.count)
+        currentCloserTo = nil
     }
 
     // MARK: Helpers

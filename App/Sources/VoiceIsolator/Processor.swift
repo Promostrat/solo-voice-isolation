@@ -271,6 +271,12 @@ final class Processor {
         var gateOpenFraction: Double?
         /// Gate modes: what the gate is doing right now (panel readout); nil otherwise.
         var voiceMatch: VoiceGate.LiveMatch?
+        /// Speaker gate with other voices to reject (1.5.0): how many it used (newest gate),
+        /// and over the session, the windows they vetoed and the time their comparisons took.
+        var otherVoicesInGate = 0
+        var otherVetoes = 0
+        var otherCompareNanos: UInt64 = 0
+        var otherCompareWindows = 0
         /// The processing thread's scheduling as read back from the kernel (diagnostics).
         var threadPolicy: String?
         /// Times the processing thread skipped a backlog it could no longer catch up on.
@@ -289,6 +295,9 @@ final class Processor {
     private var optionsVersion = 0
     private var voiceSample: [Float]?    // 48 kHz
     private var voiceSampleVersion = 0
+    /// Other voices to reject on this mic (1.5.0), already checked against his voice.
+    private var otherVoices: [OtherVoiceRef] = []
+    private var otherVoicesVersion = 0
     /// Bumped when a background voice training check finishes, so the gate is rebuilt.
     private var profileReadyVersion = 0
     private var running = false
@@ -333,6 +342,16 @@ final class Processor {
         lock.lock()
         self.voiceSample = voiceSample
         voiceSampleVersion += 1
+        lock.unlock()
+    }
+
+    /// Other voices for the speaker gate (rebuilds the gate when they change).
+    func update(otherVoices: [OtherVoiceRef]) {
+        lock.lock()
+        if otherVoices != self.otherVoices {
+            self.otherVoices = otherVoices
+            otherVoicesVersion += 1
+        }
         lock.unlock()
     }
 
@@ -531,6 +550,7 @@ final class Processor {
         var seenOptions = -1
         var seenVoice = -1
         var seenProfile = 0
+        var seenOthers = -1
         var voiceSampleSet = false   // VoxLock holds the current sample
 
         // Queue bookkeeping: which chunk next, where its output goes, backlog skips.
@@ -545,10 +565,14 @@ final class Processor {
         var chunksDone = 0
         // Gate share of time open, over the whole session (across mode changes).
         var gateOut = 0, gateOpen = 0
+        var vetoes = 0, compareNanos: UInt64 = 0, compareWindows = 0
         func tallyGate() {
             if let g = stage?.gate {
                 gateOut += g.samplesOut
                 gateOpen += g.samplesOpen
+                vetoes += g.otherVetoes
+                compareNanos += g.otherCompareNanos
+                compareWindows += g.otherCompareWindows
             }
         }
         while true {
@@ -559,11 +583,13 @@ final class Processor {
             let vs = voiceSample
             let vv = voiceSampleVersion
             let pv = profileReadyVersion
+            let others = otherVoices
+            let otv = otherVoicesVersion
             lock.unlock()
             if !keepGoing { break }
 
             // Apply option or voice changes. Models are loaded lazily, once.
-            if ov != seenOptions || vv != seenVoice || pv != seenProfile {
+            if ov != seenOptions || vv != seenVoice || pv != seenProfile || otv != seenOthers {
                 // Model loads (up to a second) never run under real-time scheduling: the
                 // kernel would demote the thread. The plan below sets it again.
                 if plan.realtime { _ = vi_thread_set_standard() }
@@ -575,14 +601,25 @@ final class Processor {
                 if o.removeNoise != opts.removeNoise { held.noise?.reset() }
 
                 let isolating = o.enabled && o.onlyMyVoice
-                let rebuild = isolating && (stage == nil || vv != seenVoice || pv != seenProfile || o.isolation != opts.isolation
-                                            || !opts.enabled || !opts.onlyMyVoice)
+                // Only the other voices changed while no stage runs (e.g. waiting for his profile):
+                // no retry, so no repeated "voice gate waiting" lines; the next build uses them
+                // (review round 2, m5).
+                let onlyOthersChanged = ov == seenOptions && vv == seenVoice && pv == seenProfile
+                let rebuild = isolating && !(onlyOthersChanged && stage == nil)
+                    && (stage == nil || vv != seenVoice || pv != seenProfile || o.isolation != opts.isolation
+                        || !opts.enabled || !opts.onlyMyVoice)
                 if !isolating || rebuild {
                     tallyGate()
                     stage = nil
                     isolationError = nil
                 }
                 if vv != seenVoice { voiceSampleSet = false }
+                // Other voices changed only: swapped into the running speaker gate in place, so
+                // the gate's stretch and the voice filter carry on (review M5).
+                if !rebuild, otv != seenOthers, let g = stage?.gate, g.kind == .speaker {
+                    g.setOthers(others)
+                    Diag.note("only my voice: \(others.count) other voice(s) to reject now")
+                }
                 if rebuild {
                     let mode = o.isolation
                     var voice: StreamingDenoiser?
@@ -610,7 +647,8 @@ final class Processor {
                         } else if let vs {
                             switch cache.gateReference(sample: vs, speaker: kind == .speaker, models: models,
                                                        onReady: { [weak self] in self?.voiceProfileReady() }) {
-                            case let .success(ref):
+                            case var .success(ref):
+                                if kind == .speaker { ref.others = others }
                                 gate = VoiceGate(kind: kind, reference: ref, detector: held.vad, embedder: embedder)
                                 if gate == nil {
                                     isolationError = "The voice gate could not start, so other voices are NOT being removed."
@@ -631,7 +669,8 @@ final class Processor {
                     if stage == nil, isolationError == nil, vs != nil {
                         isolationError = "\"Only my voice\" could not start, so other voices are NOT being removed."
                     }
-                    Diag.note("only my voice: \(mode.title) \(stage == nil ? "NOT running" : "ready")")
+                    let otherCount = gate?.reference.others.count ?? 0
+                    Diag.note("only my voice: \(mode.title) \(stage == nil ? "NOT running" : "ready")\(otherCount > 0 ? ", \(otherCount) other voice(s) to reject" : "")")
                 }
                 // Fail-open, raw lead and scheduling for what now runs (FailOpenPlan).
                 let noiseOn = o.enabled && o.removeNoise && held.noise != nil
@@ -657,6 +696,7 @@ final class Processor {
                 seenOptions = ov
                 seenVoice = vv
                 seenProfile = pv
+                seenOthers = otv
                 lock.lock()
                 stats.modelError = error ?? (isolating ? isolationError : nil)
                 stats.voiceFilterDown = isolating && stage == nil
@@ -751,6 +791,10 @@ final class Processor {
             stats.firstAudioMs = firstAudioMs
             stats.gateOpenFraction = gOut > 0 ? Double(gOpen) / Double(gOut) : nil
             stats.voiceMatch = opts.enabled && opts.onlyMyVoice ? gate?.liveMatch : nil
+            stats.otherVoicesInGate = gate?.reference.others.count ?? 0
+            stats.otherVetoes = vetoes + (gate?.otherVetoes ?? 0)
+            stats.otherCompareNanos = compareNanos + (gate?.otherCompareNanos ?? 0)
+            stats.otherCompareWindows = compareWindows + (gate?.otherCompareWindows ?? 0)
             stats.backlogSkips = pump.skips
             stats.startupUnfilteredFrames = io.pointee.startup_frames
             lock.unlock()

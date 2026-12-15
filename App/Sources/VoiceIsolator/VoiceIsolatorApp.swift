@@ -10,6 +10,9 @@ struct VoiceIsolatorApp: App {
     @StateObject private var menuBar: MenuBarIconModel
 
     init() {
+        // Command-line import of an other voice (1.5.0): runs instead of the app and exits,
+        // before the driver ping, any audio, window or menu bar item.
+        if let code = OtherVoiceImport.runIfAsked(CommandLine.arguments) { exit(code) }
         // First: ping the driver so the virtual mic exists before the controller looks for it.
         DriverHeartbeat.shared.start()
         let controller = AppController()
@@ -70,7 +73,10 @@ enum EnrollmentWindow {
     private static var window: NSWindow?
     private static var closeObserver: NSObjectProtocol?
 
-    static func show(controller: AppController) {
+    /// `otherVoice`: record a colleague's voice to reject (1.5.0) instead of his own. Ignored
+    /// while a recording runs (the window keeps what it's recording).
+    static func show(controller: AppController, otherVoice: Bool = false) {
+        if otherVoice { controller.prepareOtherVoiceTraining() } else { controller.prepareOwnerTraining() }
         if window == nil {
             let host = NSHostingController(rootView: EnrollmentView().environmentObject(controller))
             let w = NSWindow(contentViewController: host)
@@ -85,6 +91,7 @@ enum EnrollmentWindow {
                 Task { @MainActor in controller.enrollmentWindowClosed() }
             }
         }
+        window?.title = controller.enrollTarget == .otherVoice ? "Train Another Voice" : "Train Your Voice"
         controller.enrollmentWindowOpened()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -439,6 +446,20 @@ struct VoiceTrainingSection: View {
                     VoiceCheckView(check: c.voiceChecks[uid])
                 }
             }
+            // Other voices to reject on the mic in use (1.5.0).
+            OtherVoicesPart(
+                micName: c.activeInputName,
+                rows: c.activeOtherVoices.map {
+                    OtherVoiceRow(id: $0.id, label: $0.label, check: c.otherVoiceChecks[$0.id],
+                                  likeness: c.otherVoiceLikeness($0.id), use: c.otherVoiceUse($0.id),
+                                  ownerTrained: c.hasVoiceSample)
+                },
+                modeUsesThem: c.isolationMode.gateKind == .speaker,
+                modeTitle: c.isolationMode.title,
+                problem: c.otherVoicesProblem,
+                rename: { c.renameOtherVoice($0, to: $1) },
+                delete: { c.deleteOtherVoice($0) },
+                train: { EnrollmentWindow.show(controller: c, otherVoice: true) })
         }
     }
 }
@@ -462,6 +483,20 @@ struct EnrollmentView: View {
     """
 
     var body: some View {
+        if c.enrollTarget == .otherVoice {
+            OtherVoiceEnrollmentContent(
+                micName: c.activeInputName, seconds: Int(AppController.enrollSeconds), label: $c.otherVoiceLabelDraft,
+                inputLevel: c.inputLevel, peakHold: c.inputPeakHold, clipped: c.inputClipped,
+                isRecording: c.isRecording, progress: c.recordProgress, message: c.enrollMessage,
+                atCap: c.activeOtherVoices.count >= OtherVoices.maxPerMic,
+                checking: c.isCheckingOtherVoice,
+                start: { c.startEnrollment() }, cancel: { c.cancelEnrollment() })
+        } else {
+            ownerBody
+        }
+    }
+
+    private var ownerBody: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Teach Mac Voice Isolator your voice").font(.title2).bold()
             Text("It records \(Int(AppController.enrollSeconds)) seconds of you speaking. "

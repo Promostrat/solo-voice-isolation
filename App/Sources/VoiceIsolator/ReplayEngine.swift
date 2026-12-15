@@ -19,6 +19,10 @@ struct ReplayInput {
     var raw48k: [Float]            // mono, 48 kHz, newest 2 minutes
     var micName: String
     var voiceSample48k: [Float]?   // Caleb's training for that mic, if any
+    /// Other voices to reject on that mic (1.5.0), as the live gate uses them (checked against
+    /// his voice); the speaker gate configurations use them, as live. And how many are trained.
+    var otherVoices: [OtherVoiceRef] = []
+    var otherVoicesTrained = 0
     var current: ReplaySettings
     var models: ModelFiles          // existing app models (DPDFNet, VoxLock)
 }
@@ -147,6 +151,8 @@ private struct ConfigResult {
     /// Gate modes: share of the time the gate was open; how often VoxLock restarted.
     var gateOpen: Double?
     var voiceRestarts: Int?
+    /// Speaker gates with other voices: voice match windows an other voice vetoed.
+    var otherVetoes: Int?
     // Measurements (dB, output gain taken out).
     var othersRemovedDB: Float?          // all others stretches together (loud ones dominate)
     var othersRemovedMedianDB: Float?    // the typical stretch
@@ -451,7 +457,8 @@ private struct Job {
                 let profile: (() -> Result<VoiceProfile, VoiceProfile.Failure>)? = embedder.map { e in
                     { VoiceProfileStore.loadOrBuild(sample: sample, embedder: e, vadModel: ReplayModels.hasVAD ? ReplayModels.vad : nil) }
                 }
-                if case let .success(ref) = VoiceGate.reference(sample48k: sample, voiceProfile: profile) {
+                if case var .success(ref) = VoiceGate.reference(sample48k: sample, voiceProfile: profile) {
+                    if kind == .speaker { ref.others = input.otherVoices } // as live (1.5.0)
                     gate = VoiceGate(kind: kind, reference: ref, detector: detector, embedder: embedder)
                 }
                 if gate == nil {
@@ -505,7 +512,10 @@ private struct Job {
         result.medianLoad = sortedLoads[sortedLoads.count / 2]
         result.p95Load = sortedLoads[min(sortedLoads.count - 1, sortedLoads.count * 95 / 100)]
         result.cpuShare = Double(cpuNanos) / 1e9 / (Double(loads.count) * chunkSeconds)
-        if let g = stage?.gate { result.gateOpen = g.openFraction }
+        if let g = stage?.gate {
+            result.gateOpen = g.openFraction
+            if !g.reference.others.isEmpty { result.otherVetoes = g.otherVetoes }
+        }
         if s.isolation == .speakerGateVoiceFilter, let stage { result.voiceRestarts = stage.voiceRestarts }
 
         // Align: the lag that best matches output to input over Caleb's speech (or any speech).
@@ -766,8 +776,19 @@ private struct Job {
         - **Mic:** \(input.micName)
         - **Audio replayed:** \(Self.clock(seconds)) of your most recent dictation
         - **Your settings:** \(Self.describe(input.current)), output gain \(Self.signed(input.current.outputGainDB)) dB, voice training for this mic: \((input.voiceSample48k ?? []).isEmpty ? "none" : "yes")
-        \(voiceMatchLine())
+        \(voiceMatchLine())\(otherVoicesLine())
         """
+    }
+
+    /// Other voices to reject (1.5.0): how many, and whether the speaker gates used them.
+    func otherVoicesLine() -> String {
+        guard input.otherVoicesTrained > 0 else { return "" }
+        let used = input.otherVoices.count
+        var line = "- **Other voices to reject:** \(input.otherVoicesTrained) trained on this mic, \(used) used by the speaker gates here, as live (until a stretch has counted as you, a voice match counts as you only if no colleague is more than \(String(format: "%.2f", -GateRules.otherVoiceMargin)) closer than you are)."
+        if used < input.otherVoicesTrained {
+            line += " Not used: \(input.otherVoicesTrained - used) (not checked yet, sounding too like you, or no profile of your voice)."
+        }
+        return line + " Who-is-speaking labels below still use your voice match alone.\n"
     }
 
     /// The threshold used and the training quality score, always printed.
@@ -833,7 +854,8 @@ private struct Job {
             md += "\n```\n" + Self.histogram(sims, threshold: profile?.threshold) + "```\n\n"
         }
         for r in results {
-            let restarts = r.voiceRestarts.map { ", voice filter restarted \($0) times by the gate" } ?? ""
+            let restarts = (r.voiceRestarts.map { ", voice filter restarted \($0) times by the gate" } ?? "")
+                + (r.otherVetoes.map { ", other voices vetoed \($0) voice match windows" } ?? "")
             md += "- \(r.config.name): delay \(r.lagMs.map { String(format: "%.1f ms", $0) } ?? "not measurable (output silent)"), median chunk load \(String(format: "%.0f%%", r.medianLoad * 100)) of real time (p95 \(String(format: "%.0f%%", r.p95Load * 100))) over \(r.chunks) chunks\(restarts)\(r.voiceFilterRan || !r.config.settings.onlyMyVoice || !r.config.settings.isolation.usesVoiceFilter ? "" : ", voice filter did NOT run").\n"
         }
         md += "- The gates (level and speaker) run the app's own VoiceGate code: \(VoiceGate.lookAheadMs) ms look-ahead, \(VoiceGate.holdMs) ms hold, \(VoiceGate.fadeMs) ms fades, level window \(Int(VoiceGate.levelWindowDB)) dB below your trained speech level, speaker match every \(VoiceGate.embedEveryMs) ms over the last \(VoiceGate.embedWindowMs) ms while speech is heard. The speaker gate + voice filter runs the voice filter only while the gate is open, restarting it fresh each time the gate opens.\n"

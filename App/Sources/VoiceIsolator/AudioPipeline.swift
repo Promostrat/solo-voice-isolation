@@ -44,7 +44,8 @@ final class AudioPipeline {
     var isRunning: Bool { processor != nil }
 
     func start(input: AudioDevice, output: AudioDevice, models: ModelFiles?,
-               options: ProcessingOptions, voiceSample: [Float]?, collectsDictation: Bool) throws {
+               options: ProcessingOptions, voiceSample: [Float]?, otherVoices: [OtherVoiceRef] = [],
+               collectsDictation: Bool) throws {
         stop()
         vi_io_reset(io)
 
@@ -55,6 +56,7 @@ final class AudioPipeline {
             let processor = Processor(io: io, inputRate: inRate, models: models, cache: modelCache)
             processor.update(options: options)
             processor.update(voiceSample: voiceSample)
+            processor.update(otherVoices: otherVoices)
             processor.update(collectsDictation: collectsDictation)
             processor.start()
             self.processor = processor
