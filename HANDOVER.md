@@ -1,32 +1,37 @@
-# Mac Voice Isolator (Promostrat fork): handover
+# Solo - Voice Isolation Utility (Promostrat fork of mac-voice-isolator): handover
 
-Last audited: v1.5.0 · 2026-12-15 · office testing session (Claude Opus 5.5, MacBook Pro)
+Last audited: v1.6.0 · 2026-12-15 · Solo rebrand session (Claude Opus 5.5, MacBook Pro)
 
 ## Start here
-- **What this is:** Caleb's fork of `ilirhushi/mac-voice-isolator`, a menu bar app plus CoreAudio virtual mic that
-  removes other voices (VoxLock, trained on your voice) and noise (DPDFNet) locally. Purpose here: clean input for
-  Raycast Dictation in a shared office, so colleagues aren't transcribed during his pauses.
-- **State right now (15 Dec, evening):** v1.5.0 installed on the MacBook Pro and in daily use with Raycast (F18).
-  Hollyland gain 5, mono, NC off; his training: speech −25 dBFS, "fair", median 0.67, threshold 0.43.
-  - **Other voices to reject:** two colleagues imported from the 15 Dec recordings on his mic (labels are his, stored
-    only in the app's local data; never put names in repo files). The nearby colleague is in use (fair, likeness to
-    him 0.38); the desk colleague's recording rated poor and is NOT used (desk distance never leaked in tests).
-  - **F18 tail-saver:** holds the stop press ~0.63 s until his last words reach Raycast; decided by Raycast's on-screen
-    dictation indicator (layer 101, ~120x36 pt) because Raycast reads the mic continuously. Enter is not held (his call).
-  - **Gate settings (evidence in this session's experiments):** onset level 9 dB; veto margin −0.05; confirmation lapses
-    after 2 vetoed windows; first match 0.30 with colleagues, no hold.
-- **Repo and folder renamed 15 Dec** to `Promostrat/solo-voice-isolation` and
-  `/Volumes/Promostrat/Files/solo-voice-isolation` (Caleb's go, 15 Dec). The Mac mini's Claude project memory for the
-  old path, if any, isn't moved; its sessions start fresh in the new path.
-- **The next step: the Solo rebrand (fresh session).** Brief = the Solo entry in `docs/ideas.md` plus the mock-ups in
-  `docs/design/`. Permissions in force (Caleb, 15 Dec, lapse when Solo ships): build the rebrand as decided there;
-  check "Solo" for clashes with existing Mac apps first and tell him; show the simplified menu bar icon and the
-  panel/Settings renders before installing; the driver reinstall for the mic rename needs his password (ask him),
-  then he re-picks the mic in Raycast. **Change only the names he sees** (app name, mic display name, icon, title
-  "Solo - Voice Isolation Utility"): keep the bundle ID `agency.prompt-digital.VoiceIsolator`, the Application
-  Support folder, the driver UID and the upstream attribution, or mic/Accessibility permissions and his voice
-  training are lost. Builders: never show windows or menu bar items on screen (off-screen renders only).
-- **Waiting on Caleb:** optional re-record of the desk colleague (talking the whole time) if he wants them used.
+- **What this is:** Caleb's fork of `ilirhushi/mac-voice-isolator`, renamed **Solo** in 1.6.0: a menu bar app plus
+  CoreAudio virtual mic ("Solo Microphone (Isolated)") that removes other voices (VoxLock / voice gates trained on
+  his voice) and noise (DPDFNet) locally. Purpose: clean input for Raycast Dictation in a shared office.
+- **State right now (15 Dec, evening):** **1.6.0 (Solo) is built, reviewed and signed, but NOT installed yet.**
+  1.5.0 ("Mac Voice Isolator") is still the installed app in daily use. The install needs Caleb's password (the
+  password request timed out while he was away). Install: `scripts/install.sh` from the main checkout. It checks
+  Raycast before each step. Before installing, run `scripts/build.sh` and check `build/Solo.app` says 1.6.0 and is
+  signed "Developer ID Application ... (8T84HY9QHF)".
+  - **After the install, check:** `pgrep -lf VoiceIsolator` shows only `/Applications/Solo.app/...`; the diagnostics
+    log (`~/Library/Application Support/VoiceIsolator/diagnostics.log`) has "launch at login re-registered" and no
+    "failed"; mic and Accessibility still allowed (Settings shows "Allowed"); Caleb re-picks "Solo Microphone
+    (Isolated)" in Raycast if needed; the real panel looks like the renders (Caleb's eyes or his screenshot only).
+  - His settings carried from 1.5.0: Hollyland gain 5, mono, NC off; training "fair", threshold 0.43; one colleague
+    in use as an other voice, the desk colleague's recording poor and unused (names only in the app's local data).
+  - **F18 tail-saver** and gate settings as in 1.5.0 (onset 9 dB, veto margin -0.05, lapse after 2 vetoed windows,
+    first match 0.30 with colleagues).
+- **The Solo rebrand (1.6.0), all per Caleb's 15 Dec decisions in `docs/ideas.md`:** visible names only (bundle ID
+  `agency.prompt-digital.VoiceIsolator`, Application Support folder, driver UID, executable, log subsystem and the
+  upstream attribution unchanged, so permissions and training survive); icon 1C as vector (`tools/make_icon.swift`);
+  menu bar glyph wave-in-circle (`MenuBarIcon.swift`); native panel and Settings with Solo green; "Only my voice" one
+  row (modes, Off, Retrain, or "Train my voice" on an untrained mic); installers refuse while Raycast dictates
+  (`scripts/raycast-guard.sh`) and refuse to touch another vendor's `Solo.app`. Renders: `docs/design/renders/`.
+  Name clash check: GitHub app brumm/Solo shares the name; Caleb kept Solo.
+- **Permissions in force (Caleb, 15 Dec; lapse once Solo is installed and checked):** install 1.6.0 with his
+  password; never quit or replace the installed app while Raycast's dictation indicator shows; builders never show
+  windows or menu bar items on screen (off-screen renders via `--render-ui <dir>` only).
+- **Waiting on Caleb:** the password for the install; then his look at the real panel. Optional: re-record the desk
+  colleague; whether to add "Off" to the "Only my voice" row on an untrained mic (today only training, switching
+  mics or turning Solo off clears the red warning there).
 
 ## The brief (current)
 - Goal: adopt the app as a locally managed fork and validate "Only my voice" for Raycast dictation. Adoption and
@@ -48,6 +53,7 @@ Last audited: v1.5.0 · 2026-12-15 · office testing session (Claude Opus 5.5, M
 
 ## Roadmap
 ### Built
+- Solo rebrand: names, vector icon, menu bar glyph, native panel and Settings, installer Raycast guard, login-item move, off-screen renders (v1.6.0)
 - Other voices to reject (train or import), onset 9 dB, first-match and confirmation-lapse rules, gate-level
   tests (v1.5.0)
 - F18 tail-saver: holds the stop until his words are delivered, Raycast indicator detection, panel caption (v1.4.0–1.4.2)
@@ -64,11 +70,11 @@ Last audited: v1.5.0 · 2026-12-15 · office testing session (Claude Opus 5.5, M
 - App fixes, listed in `docs/fork/CHANGES.md`: warm models with 1 h idle drop, 4 VoxLock threads, +40 ms cushion,
   loud warnings, idle-CPU fix (31% to 0.1%), menu bar icon size, local diagnostics log, Developer ID signing option (v1.1.1)
 ### In progress
-- nothing
+- Solo 1.6.0 install on the MacBook Pro (built and reviewed; waits on Caleb's password)
 ### Blocked
 - Real-voice validation — needs Caleb's enrolment and office use — since 2026-12-10
 ### Still to build
-1. **Next:** the repo/folder rename, then the Solo rebrand in a fresh session (docs/ideas.md) ("Check my setup", docs/ideas.md) if the readout and report stay ambiguous.
+1. **Next:** install and check Solo 1.6.0 (above); then "Check my setup" (docs/ideas.md) if the readout and report stay ambiguous.
 2. Reconsider the default mode: the Speaker gate is unproven on his real voice (first report: voice match unreliable).
 3. At the log review: remove the worker-thread raise for the voice-filter path (the gates now run single-threaded on a
    real-time thread, so it only matters there).
@@ -111,33 +117,29 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 - Audio reaches Raycast ~0.5 s behind his voice; the F18 tail-saver covers stops by F18, not by Enter.
 - A colleague replying straight after him gets ~1 s through in every version (1 s match window, 300 ms look-ahead,
   400 ms hold); shortening those would cost first words. Chewing while dictating makes the voice match doubt him.
-- The driver's listener count is unreliable both ways; the app uses macOS's reader list plus the running flag.
-- Five lines in the live diagnostics log at 15 Dec 11:00:21–11:00:30 came from a builder's bench, not the app.
 - Neural Engine/CoreML route tested 10 Dec: VoxLock runs ~6x slower and outputs NaN; not viable without re-exporting
   the model (days, high risk).
 - Driver and app must be installed together: the new driver shows no mic until the app pings it.
 - Gates delay audio 0.3 s: if an app stops reading right after the last word, that last 0.3 s is lost.
 - Speaker gate: the first 0.5 s of fresh speech is let through on level alone, so a colleague as loud as Caleb leaks
   ~0.17 s at each start. Real office numbers still unknown.
-- A full replay report on one thread takes minutes (16 min on a heavily loaded Mac with the old config set).
 - VoxLock is CPU heavy: ~62% of real time at 40 ms on an M1 Pro (4 threads). On a very busy Mac it can still fall
   behind; the app then shows "Processing can't keep up".
-- Diagnostics buttons in Settings compile and the log file is verified; the buttons themselves weren't clicked in testing.
 - Mic opens only when an app uses the virtual mic, so the first ~0.3 s after Raycast starts listening isn't captured.
-- Suppression depends on voice similarity: a synthetic voice like "me" leaked through in the offline test.
 - zsh shadows `log`: use `/usr/bin/log show --predicate 'subsystem == "agency.prompt-digital.VoiceIsolator"'`.
-- If Voice Isolator Microphone becomes the system default input, pick the Hollyland explicitly in the app.
+- If Solo Microphone (Isolated) becomes the system default input, pick the Hollyland explicitly in the app.
 
 ## Recent sessions
+- 2026-12-15 (evening, 1.5.0 -> 1.6.0): Solo rebrand. Name clash check; two builders in parallel (names/icons/installer,
+  panel/Settings); Tier A and chunk reviews, one fix round incl. Caleb's one-row "Only my voice"; whole-branch review GO.
+  Not installed: password request timed out.
 - 2026-12-15 (afternoon, 1.4.0 → 1.5.0): F18 tail-saver (three live iterations to find a reliable dictation signal);
   colleague cohort with four offline experiments on his real audio (onset, continual learning: not worth it, first
   match, overlap, turn-taking); two adversarial reviews with fix rounds; installed with both colleagues imported.
 - 2026-12-15 (office, v1.3.1 → 1.3.2): gain and retraining; colleague cohort test (not worth building); mic wakes with
   the panel (1.3.1); load resilience with two adversarial reviews (1 Critical fixed); silent-dictation bug found by a
   reader log and fixed in two steps; 1.3.2 installed and checked live (wake in 0.15 s, 0 dropouts).
-- 2026-12-10 (v1.1.1 → 1.3.0): forked, security review, installed; reliability fixes; per-mic training, diagnostics;
-  replay report and voice gates; first real replay report (voice match unreliable at low gain); mic hidden while closed.
 
 ## Open questions
-- For Caleb: re-record the desk colleague? Repo rename to `solo-voice-isolation` (agreed; do it when nothing runs).
+- For Caleb: re-record the desk colleague? Add "Off" to the "Only my voice" row on an untrained mic?
 - For Caleb: keep the mic open while the app runs (no start clipping, orange dot always on)? Default: no.
