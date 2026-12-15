@@ -2,7 +2,30 @@
 
 Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fetch-only).
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
-The driver is unchanged from upstream; every change below is in the app or the scripts.
+The driver is unchanged from upstream except where noted (heartbeat in 1.3.0, the mic name in the Solo rebrand); every other change below is in the app or the scripts.
+
+## Unreleased: Solo rebrand (names, icons, installer guard)
+
+Caleb's decisions (docs/ideas.md, 15 Dec 2026). Only names he sees change: bundle id, executable,
+Application Support folder, driver UID and bundle, log subsystem and Swift targets stay as they were,
+so permissions, settings and voice training carry over.
+
+- **Names:** the app is "Solo" (`Solo.app`, Info.plist name and display name, mic permission text,
+  error and report titles); the virtual mic is "Solo Microphone (Isolated)" (driver device name
+  only; the app finds it by UID). README title "Solo - Voice Isolation Utility", upstream credit kept.
+- **Installers:** install, release install and uninstall remove `Mac Voice Isolator.app` and
+  `Voice Isolator.app`, install `Solo.app`, and quit the app by bundle id (only if it's running).
+- **Installer guard:** `VoiceIsolator --raycast-dictating` (exit 0 not dictating, 1 dictating,
+  2 couldn't tell) answers with the F18 tail-saver's own rule (`RaycastHUD.isIndicator`) before any
+  driver ping or UI. All three scripts ask it right after the password prompt and before anything
+  changes, and refuse on anything but 0 (a binary without the flag, or a check taking over 10 s,
+  also refuses). Test: `Tests/raycast_dictating_test.swift`.
+- **Launch at login:** re-registered once at the app's new location when it is on and the app has
+  moved (recorded path differs), so the rename can't leave it pointing at the deleted bundle.
+- **Icons:** app icon 1C redrawn as vector CoreGraphics (`tools/make_icon.swift`, replaces
+  `make_icon.py`), simplified at 16 and 32 px; Solo green `#0EF9BE`. Menu bar glyph drawn in code
+  (`MenuBarIcon.swift`), three variants behind one constant (default wave in a circle), template,
+  red on alert, SF Symbol fallback. Previews: `docs/design/renders/chunk1/`.
 
 ## 1.5.0 (15 Dec 2026): other voices to reject; stricter first half-second
 

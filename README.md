@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="docs/icon.png" width="128" height="128" alt="Mac Voice Isolator icon">
+  <img src="docs/icon.png" width="128" height="128" alt="Solo icon">
 </p>
 
-<h1 align="center">Mac Voice Isolator</h1>
+<h1 align="center">Solo - Voice Isolation Utility</h1>
 
 <p align="center">
   <a href="https://github.com/ilirhushi/mac-voice-isolator/actions/workflows/build.yml"><img src="https://github.com/ilirhushi/mac-voice-isolator/actions/workflows/build.yml/badge.svg" alt="Build"></a>
@@ -13,11 +13,14 @@
 </p>
 
 <!-- Screenshot: save a capture of the menu bar panel as docs/screenshot.png, then uncomment:
-<p align="center"><img src="docs/screenshot.png" width="360" alt="Mac Voice Isolator menu bar panel"></p>
+<p align="center"><img src="docs/screenshot.png" width="360" alt="Solo menu bar panel"></p>
 -->
 
+**Solo** is Promostrat's fork of [Mac Voice Isolator](https://github.com/ilirhushi/mac-voice-isolator)
+by ilirhushi (MIT), renamed in this fork; the upstream project's credit and licence are kept below.
+
 A local, offline Krisp-style voice filter for macOS (Apple Silicon). It adds a
-virtual microphone called **Voice Isolator Microphone**. Pick it in Zoom, Google
+virtual microphone called **Solo Microphone (Isolated)**. Pick it in Zoom, Google
 Meet, Teams, Discord, OBS or any other app, and they hear only your voice:
 
 - **Remove background noise**: keyboard, fans, traffic, dogs, music (DPDFNet, full 48 kHz band).
@@ -29,7 +32,7 @@ Everything runs on your Mac. No account, no subscription, no network access at r
 ## How it works
 
 ```
- your real mic ──► Mac Voice Isolator.app ──► Voice Isolator Microphone ──► Zoom / Meet / ...
+ your real mic ──► Solo.app ──► Solo Microphone (Isolated) ──► Zoom / Meet / ...
                    (menu bar)               (virtual audio driver)
                    1. DPDFNet: noise out
                    2. VoxLock: other voices out
@@ -66,9 +69,19 @@ Then:
 
 1. Click the menu bar icon. Allow microphone access when macOS asks.
 2. Click **Train my voice...** and read the text for 12 seconds in a quiet room.
-3. In your call app, choose **Voice Isolator Microphone** as the microphone.
+3. In your call app (or Raycast), choose **Solo Microphone (Isolated)** as the microphone.
 
 To remove everything: `scripts/uninstall.sh`.
+
+The install and uninstall scripts refuse to run while Raycast is dictating (they would restart
+the audio system and quit the app mid-dictation): "Raycast is dictating; try again when it
+finishes". They ask the app binary (`VoiceIsolator --raycast-dictating`: exit 0 not dictating,
+1 dictating, 2 couldn't tell) and also refuse when it can't tell.
+
+Renamed from Mac Voice Isolator: the installers remove `Mac Voice Isolator.app` and install
+`Solo.app`. Bundle id, settings, voice training and permissions carry over (only the visible
+names changed). The virtual mic's name changes, so pick **Solo Microphone (Isolated)** again
+in Raycast and your call apps.
 
 ## Settings
 
@@ -88,7 +101,7 @@ to cut it off. With **Hold F18 until dictation audio is delivered** on (Settings
 - The app tells starting from stopping by Raycast's small dictation indicator: while Raycast
   dictates it shows a little on-screen window, and the app checks for it (only which app owns a
   window, its layer and its size; never titles or content) ten times a second, only while an app
-  is reading Voice Isolator Microphone. If it can't be sure, it treats the press as a start and
+  is reading Solo Microphone (Isolated). If it can't be sure, it treats the press as a start and
   lets it straight through.
 - **Starting** (no indicator): F18 goes straight through, and the real mic opens at once so your
   first words aren't clipped.
@@ -102,7 +115,7 @@ to cut it off. With **Hold F18 until dictation audio is delivered** on (Settings
 - The menu bar panel shows one small line under the status: what F18 does now, and after each
   stop how long it was held ("F18: last stop held 0.62 s for your last words").
 - If Raycast's indicator is still up 1.5 s after the app sent F18, the app concludes Raycast
-  ignored it, and F18 goes straight through until you quit and reopen Mac Voice Isolator
+  ignored it, and F18 goes straight through until you quit and reopen Solo
   (Settings shows "Raycast didn't respond to the held F18; passing F18 straight through").
 - If the indicator has never been seen after three starts (say Raycast redesigns it), F18 isn't
   held and the panel says "F18: goes straight to Raycast (can't see Raycast's dictation
@@ -145,10 +158,10 @@ closer to one of them than to you is kept out:
   the Mac.
 - Recordings already made (48 kHz mono WAV, on the same mic) can be imported **with the app
   quit** (it refuses while the app runs):
-  `"Mac Voice Isolator.app/Contents/MacOS/VoiceIsolator" --import-other-voice file.wav --mic-name "<mic>" --label "<name>"`
+  `"Solo.app/Contents/MacOS/VoiceIsolator" --import-other-voice file.wav --mic-name "<mic>" --label "<name>"`
   (`--list-mics` lists the names).
 
-In this fork (1.3.0+) Voice Isolator Microphone only exists while the app is running: quit it (or if it crashes) and the mic disappears within a few seconds, so apps fall back to their next microphone instead of recording silence.
+In this fork (1.3.0+) the virtual mic (Solo Microphone (Isolated)) only exists while the app is running: quit it (or if it crashes) and the mic disappears within a few seconds, so apps fall back to their next microphone instead of recording silence.
 
 ## Limits
 
@@ -171,7 +184,8 @@ your macOS version, Mac model and microphone for audio problems.
 
 ## Support
 
-Mac Voice Isolator is free and open source. If it saves you a Krisp subscription and you'd like
+Solo is built on [Mac Voice Isolator](https://github.com/ilirhushi/mac-voice-isolator) by ilirhushi,
+which is free and open source. If it saves you a Krisp subscription and you'd like
 to say thanks, you can [buy me a coffee](https://www.buymeacoffee.com/ilirhushi).
 
 ## License

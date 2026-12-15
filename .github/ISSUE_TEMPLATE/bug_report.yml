@@ -15,7 +15,7 @@ body:
       label: Steps to reproduce
       placeholder: |
         1. Turn on "Only my voice"
-        2. Join a Zoom call with Voice Isolator Microphone selected
+        2. Join a Zoom call with Solo Microphone (Isolated) selected
         3. ...
   - type: input
     id: macos

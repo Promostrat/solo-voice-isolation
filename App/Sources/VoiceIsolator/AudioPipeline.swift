@@ -11,7 +11,7 @@ enum PipelineError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case let .audioUnit(step, status): return "Audio error while \(step) (\(status))."
-        case .noVirtualMic: return "The Mac Voice Isolator driver is not installed."
+        case .noVirtualMic: return "The Solo microphone driver is not installed."
         case .noMicrophone: return "No microphone found."
         }
     }

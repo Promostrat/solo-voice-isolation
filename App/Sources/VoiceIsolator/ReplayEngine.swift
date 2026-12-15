@@ -770,7 +770,7 @@ private struct Job {
         f.dateFormat = "d MMM yyyy, HH:mm"
         let seconds = Double(input.raw48k.count) / Double(rate)
         return """
-        # Mac Voice Isolator replay report
+        # Solo replay report
 
         - **Date:** \(f.string(from: Date()))
         - **Mic:** \(input.micName)

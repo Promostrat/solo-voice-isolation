@@ -17,7 +17,7 @@ echo "==> Building app"
 (cd App && swift build -c release --arch arm64)
 BIN="$(cd App && swift build -c release --arch arm64 --show-bin-path)/VoiceIsolator"
 
-APP="build/Mac Voice Isolator.app"
+APP="build/Solo.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Models"
 cp "$BIN" "$APP/Contents/MacOS/VoiceIsolator"

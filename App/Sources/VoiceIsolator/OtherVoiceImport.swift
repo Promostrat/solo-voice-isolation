@@ -6,7 +6,7 @@ import Foundation
 /// on his mic don't have to be recorded again. Runs instead of the app (checked first thing at
 /// launch): no audio, no window, no menu bar item, then exits.
 ///
-///   "Mac Voice Isolator.app/Contents/MacOS/VoiceIsolator" --import-other-voice <file.wav>
+///   "Solo.app/Contents/MacOS/VoiceIsolator" --import-other-voice <file.wav>
 ///       (--mic-name <name> | --mic-uid <uid>) [--label <text>] [--data-dir <folder>]
 ///   ... --list-mics
 ///
@@ -29,6 +29,9 @@ enum OtherVoiceImport {
     /// before returning.
     @MainActor
     static func runIfAsked(_ args: [String]) -> Int32? {
+        // The installers' "is Raycast dictating?" check (Solo rebrand) shares this early exit:
+        // the app's entry point calls only this function before the driver ping.
+        if let code = RaycastDictatingCheck.runIfAsked(args) { return code }
         if args.contains("--list-mics") {
             for d in AudioDevices.inputs() { print(d.name) }
             return 0
@@ -51,10 +54,10 @@ enum OtherVoiceImport {
         }
         let store = OtherVoiceStore(directory: Diag.directory)
         if sameFolder(Diag.directory, Diag.defaultDirectory) && appIsRunning() {
-            return fail("Mac Voice Isolator is running. Quit it first (it writes the same files), then run this again.", 75)
+            return fail("Solo is running. Quit it first (it writes the same files), then run this again.", 75)
         }
         guard let importLock = store.tryHoldImportLock() else {
-            return fail("Mac Voice Isolator (or another import) is using that folder. Quit it first, then run this again.", 75)
+            return fail("Solo (or another import) is using that folder. Quit it first, then run this again.", 75)
         }
         defer { close(importLock) }
         guard store.indexReadable else {
