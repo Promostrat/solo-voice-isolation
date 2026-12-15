@@ -4,6 +4,21 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream; every change below is in the app or the scripts.
 
+## 1.3.1 (15 Dec 2026): mic on while the panel or Settings shows
+
+- **The mic opens while the menu bar panel or the Settings window is showing** (Caleb's request), so
+  the Mic in meter, Clipped flag and live voice-match readout work while he adjusts his mic gain.
+  Visibility comes from the hosting window (occlusion, key and close notifications;
+  `WindowVisibility.swift`), not SwiftUI onAppear. Opens at once; closes 1 s after both are hidden
+  (`PreviewHold`), then the mic closes as before if no app listens. The panel says "Mic on to show
+  levels (closes with this panel)".
+- **Preview audio is never kept for the replay report:** raw audio is collected only while an app
+  listens to Voice Isolator Microphone (`MicDemand.collectsDictation`), so a preview-only session
+  adds nothing, and dictation that starts or stops with the panel open keeps only the dictation
+  part. This also stops collecting the training window's level preview (its recording was never
+  kept). The session line in the log says "preview only" for such sessions.
+  Test: `Tests/mic_demand_test.swift`.
+
 ## 1.3.0 (10 Dec 2026): mic hidden while the app is closed; better training; honest report
 
 - **Voice Isolator Microphone only exists while the app runs** (Caleb's request; first change to the

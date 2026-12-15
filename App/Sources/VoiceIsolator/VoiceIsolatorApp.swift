@@ -21,6 +21,10 @@ struct VoiceIsolatorApp: App {
         MenuBarExtra {
             MenuView()
                 .environmentObject(controller)
+                // The mic opens while the panel shows, so its meters work (15 Dec 2026).
+                .background(WindowVisibilityReader { [controller] visible in
+                    controller.previewWindow(.panel, visible: visible)
+                })
         } label: {
             MenuBarIcon(state: menuBar.state)
         }
@@ -92,7 +96,13 @@ enum SettingsWindow {
 
     static func show(controller: AppController) {
         if window == nil {
-            let host = NSHostingController(rootView: SettingsView().environmentObject(controller))
+            // The mic opens while Settings shows, so the panel's meters and readout work
+            // while he adjusts his mic (15 Dec 2026); closing Settings releases it.
+            let host = NSHostingController(rootView: SettingsView()
+                .environmentObject(controller)
+                .background(WindowVisibilityReader { [controller] visible in
+                    controller.previewWindow(.settings, visible: visible)
+                }))
             let w = NSWindow(contentViewController: host)
             w.title = "Mac Voice Isolator Settings"
             w.styleMask = [.titled, .closable]
@@ -225,6 +235,13 @@ struct MenuView: View {
             Label(warning, systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red).font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
+        } else if c.isPreviewing {
+            VStack(alignment: .leading, spacing: 2) {
+                Label("Mic on to show levels (closes with this panel)", systemImage: "waveform")
+                    .foregroundStyle(.secondary).font(.callout)
+                Text("Not dictation: this audio isn't kept for the replay report.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         } else if c.isIdle {
             VStack(alignment: .leading, spacing: 2) {
                 Label("Ready on \(c.activeInputName). Mic is off.", systemImage: "moon.zzz.fill")

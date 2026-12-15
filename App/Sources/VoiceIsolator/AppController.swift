@@ -81,6 +81,8 @@ final class AppController: ObservableObject {
     private var startupChecked = false
     /// True while no call app is using the virtual mic: the real mic is closed.
     @Published private(set) var isIdle = false
+    /// The mic is open only so the panel or Settings can show levels (no app listens).
+    @Published private(set) var isPreviewing = false
 
     // Enrollment.
     @Published private(set) var isRecording = false
@@ -122,6 +124,11 @@ final class AppController: ObservableObject {
     private var usageWatcher: VirtualMicUsageWatcher?
     private var usageWatcherDevice: AudioDeviceID = 0
     private var enrollmentWindowOpen = false
+    /// The panel and Settings showing levels (Caleb, 15 Dec 2026), with the close delay.
+    private var previewHold = PreviewHold()
+    private var previewCloseWork: DispatchWorkItem?
+    /// An app listened at some point in the running session (else it was preview only).
+    private var sessionHadListener = false
     private let defaults = UserDefaults.standard
 
     /// Separate tiny model for the menu bar icon, so the status item only
@@ -308,10 +315,12 @@ final class AppController: ObservableObject {
         voiceSample = voiceSamples[input.uid] != nil ? VoiceSampleStore.load(micUID: input.uid) : nil
 
         // Keep the real microphone closed until a call app listens to the
-        // virtual mic (or the voice training window needs it).
-        guard micNeeded(virtualMic: virtualMic.id) else {
+        // virtual mic (or the voice training window, the panel or Settings needs it).
+        let demand = micDemand(virtualMic: virtualMic.id)
+        guard demand.micNeeded else {
             stopAudio(reason: "no app using the virtual mic")
             isIdle = true
+            isPreviewing = false
             errorText = models == nil ? "AI models are missing from the app bundle." : nil
             // Now the mic is known, the gates can prepare his voice for it.
             preloadModels()
@@ -323,7 +332,10 @@ final class AppController: ObservableObject {
             stopAudio(reason: "restarting")
             modelIdleWork?.cancel()
             try pipeline.start(input: input, output: virtualMic, models: models,
-                               options: currentOptions, voiceSample: voiceSample)
+                               options: currentOptions, voiceSample: voiceSample,
+                               collectsDictation: demand.collectsDictation)
+            sessionHadListener = demand.appListening
+            setIfChanged(\.isPreviewing, demand.previewOnly)
             startMeters()
             errorText = models == nil ? "AI models are missing from the app bundle." : nil
             Diag.note("audio started on \(input.name): only my voice \(currentOptions.onlyMyVoice ? isolationMode.title : "off"), noise filter \(removeNoise ? "on" : "off"), \(chunkMs) ms, gain \(Int(outputGainDB)) dB")
@@ -344,13 +356,18 @@ final class AppController: ObservableObject {
             let gate = isolating ? s.gateOpenFraction.map { ", gate open \(Int(($0 * 100).rounded()))%" } ?? "" : ""
             let peak = sessionMaxPeak > 0 ? String(format: "%.1f dBFS", 20 * log10(sessionMaxPeak)) : "silent"
             let clip = sessionClipTicks > 0 ? "yes (\(String(format: "%.1f", Double(sessionClipTicks) / MicMeter.ticksPerSecond)) s)" : "no"
-            Diag.note("session ended (\(reason)): \(String(format: "%.1f", seconds)) s on \(activeInputName), first audio after \(s.firstAudioMs.map { "\($0) ms" } ?? "never"), load avg \(avg)% worst \(Int(s.maxChunkLoad * 100))%, slow chunks \(s.slowChunks), dropouts \(pipeline.underruns), overflows \(pipeline.overflows), only my voice \(mode)\(gate), mic peak \(peak), clipped \(clip)")
+            let kind = sessionHadListener ? "" : ", preview only: no app listened, audio not kept for the replay report"
+            Diag.note("session ended (\(reason)\(kind)): \(String(format: "%.1f", seconds)) s on \(activeInputName), first audio after \(s.firstAudioMs.map { "\($0) ms" } ?? "never"), load avg \(avg)% worst \(Int(s.maxChunkLoad * 100))%, slow chunks \(s.slowChunks), dropouts \(pipeline.underruns), overflows \(pipeline.overflows), only my voice \(mode)\(gate), mic peak \(peak), clipped \(clip)")
         }
         sessionMaxPeak = 0
         sessionClipTicks = 0
+        sessionHadListener = false
+        setIfChanged(\.isPreviewing, false)
         let processor = pipeline.processor
         let mic = pipeline.inputDevice
         pipeline.stop()
+        // Holds only the stretches when an app listened (the processor's collect flag),
+        // so a preview-only session hands over nothing.
         if let processor, let mic {
             collectRawAudio(processor.takeRawAudio(), mic: mic)
         }
@@ -411,14 +428,18 @@ final class AppController: ObservableObject {
         rawStore.queue.sync {}
     }
 
-    /// Whether the real mic should be open right now. Drivers from before this
-    /// feature can't report listeners, so then the mic stays open as before.
-    private func micNeeded(virtualMic: AudioDeviceID? = nil) -> Bool {
-        if enrollmentWindowOpen { return true }
-        guard let id = virtualMic ?? AudioDevices.virtualMic()?.id else { return false }
-        guard let users = AudioDevices.virtualMicUsers(id) else { return true }
-        return users > 0
+    /// Who needs the real mic right now (MicDemand holds the rules). Drivers from before
+    /// the listener count can't report listeners, so then the mic stays open as before.
+    private func micDemand(virtualMic: AudioDeviceID? = nil) -> MicDemand {
+        let id = virtualMic ?? AudioDevices.virtualMic()?.id
+        return MicDemand(
+            appListening: MicDemand.appListening(virtualMicPresent: id != nil,
+                                                 users: id.flatMap { AudioDevices.virtualMicUsers($0) }),
+            enrollmentWindowOpen: enrollmentWindowOpen,
+            previewOpen: previewHold.isOn)
     }
+
+    private func micNeeded() -> Bool { micDemand().micNeeded }
 
     private func watchUsage(of device: AudioDeviceID) {
         guard usageWatcherDevice != device else { return }
@@ -428,15 +449,47 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func usageChanged() {
-        let needed = micNeeded()
-        let users = AudioDevices.virtualMic().flatMap { AudioDevices.virtualMicUsers($0.id) }
-        Diag.note("apps listening to the virtual mic: \(users.map(String.init) ?? "unknown")")
-        if needed && !pipeline.isRunning {
+    private func usageChanged(logListeners: Bool = true) {
+        let demand = micDemand()
+        if logListeners {
+            let users = AudioDevices.virtualMic().flatMap { AudioDevices.virtualMicUsers($0.id) }
+            Diag.note("apps listening to the virtual mic: \(users.map(String.init) ?? "unknown")")
+        }
+        if demand.micNeeded && !pipeline.isRunning {
             restart()
-        } else if !needed && pipeline.isRunning && !isRecording {
+        } else if !demand.micNeeded && pipeline.isRunning && !isRecording {
             stopAudio(reason: "no app using the virtual mic")
             isIdle = true
+        } else if pipeline.isRunning {
+            // Still running for another reason (an app started or stopped listening with the
+            // panel open): collect only while an app listens, and say why the mic is on.
+            pipeline.processor?.update(collectsDictation: demand.collectsDictation)
+            if demand.appListening { sessionHadListener = true }
+            setIfChanged(\.isPreviewing, demand.previewOnly)
+        }
+    }
+
+    /// The menu bar panel or the Settings window was shown or hidden (see
+    /// WindowVisibilityReader). Showing opens the mic at once so its meters work; hiding
+    /// closes it after `PreviewHold.closeDelay` if nothing else needs it.
+    func previewWindow(_ source: PreviewSource, visible: Bool) {
+        switch previewHold.set(source, visible: visible) {
+        case .none:
+            break
+        case .turnedOn:
+            previewCloseWork?.cancel()
+            previewCloseWork = nil
+            usageChanged(logListeners: false)
+        case .scheduleClose:
+            previewCloseWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.previewHold.closeIfStillHidden() else { return }
+                    self.usageChanged(logListeners: false)
+                }
+            }
+            previewCloseWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + PreviewHold.closeDelay, execute: work)
         }
     }
 

@@ -297,6 +297,9 @@ final class Processor {
     // Raw mic audio of the session that just ended, for the replay report
     // (Promostrat fork). Handed over when the thread stops; see takeRawAudio().
     private var sessionRaw: [Float] = []
+    /// Raw audio is kept only while an app listens (MicDemand.collectsDictation): audio
+    /// heard only to show levels in the panel or Settings is not dictation.
+    private var collectingDictation = false
 
     init(io: UnsafeMutablePointer<vi_io>, inputRate: Double, models: ModelFiles?, cache: ModelCache) {
         self.io = io
@@ -318,6 +321,13 @@ final class Processor {
         lock.lock()
         self.voiceSample = voiceSample
         voiceSampleVersion += 1
+        lock.unlock()
+    }
+
+    /// Whether raw blocks from now on count as dictation for the replay report.
+    func update(collectsDictation: Bool) {
+        lock.lock()
+        collectingDictation = collectsDictation
         lock.unlock()
     }
 
@@ -546,12 +556,13 @@ final class Processor {
             while pending.count >= chunk {
                 let block = Array(pending[0..<chunk])
                 pending.removeFirst(chunk)
-                // Raw 48 kHz block, before any processing or gain. Voice
-                // training audio is never collected for the replay report.
+                // Raw 48 kHz block, before any processing or gain. Only dictation
+                // (an app listening) is collected; never voice training or a preview.
                 lock.lock()
-                let enrolling = captureTarget > 0
+                let keepRaw = MicDemand.keepsRawBlock(collectingDictation: collectingDictation,
+                                                      enrolling: captureTarget > 0)
                 lock.unlock()
-                if !enrolling { rawTap.append(block) }
+                if keepRaw { rawTap.append(block) }
 
                 let started = DispatchTime.now().uptimeNanoseconds
                 var out = block
