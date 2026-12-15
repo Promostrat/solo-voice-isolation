@@ -6,10 +6,12 @@ struct LevelRow: View {
     let label: String
     let level: Float
     var trailing: CGFloat = 0
+    var labelFont: Font = .caption
+    var labelWidth: CGFloat = 64
 
     var body: some View {
         HStack {
-            Text(label).font(.caption).frame(width: 64, alignment: .leading)
+            Text(label).font(labelFont).frame(width: labelWidth, alignment: .leading)
             LevelMeter(level: level)
             if trailing > 0 { Color.clear.frame(width: trailing, height: 1) }
         }
@@ -24,11 +26,13 @@ struct MicLevelRow: View {
     let level: Float
     let peakHold: Float
     let clipped: Bool
+    var labelFont: Font = .caption
+    var labelWidth: CGFloat = 64
     static let clippedWidth: CGFloat = 50
 
     var body: some View {
         HStack {
-            Text(label).font(.caption).frame(width: 64, alignment: .leading)
+            Text(label).font(labelFont).frame(width: labelWidth, alignment: .leading)
             LevelMeter(level: level, peakHold: peakHold, showTarget: true)
                 .help("Speak so the peaks land in the marked zone (about -12 to -6 dBFS). Red means too loud.")
             Text("Clipped")
@@ -52,12 +56,12 @@ struct LevelMeter: View {
     }
     static func fraction(dB: Float) -> CGFloat { CGFloat(max(0, min(1, (dB + 60) / 60))) }
 
-    /// Green up to the top of the target zone, orange above it, red at clipping.
+    /// Solo green up to the top of the target zone, orange above it, red at clipping.
     static func color(_ level: Float) -> Color {
         let db = 20 * log10(max(level, 1e-6))
         if level >= MicMeter.clipLevel { return .red }
         if db > MicMeter.targetPeakDB.upperBound { return .orange }
-        return .green
+        return SoloStyle.green
     }
 
     var body: some View {
@@ -72,7 +76,7 @@ struct LevelMeter: View {
                 if showTarget {
                     // Target zone for speech peaks: tinted under the bar...
                     Rectangle()
-                        .fill(Color.green.opacity(0.28))
+                        .fill(SoloStyle.green.opacity(0.28))
                         .frame(width: w * (zoneHi - zoneLo))
                         .offset(x: w * zoneLo)
                 }
@@ -115,7 +119,7 @@ struct VoiceCheckView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(p.qualityLine)
                     .font(.callout)
-                    .foregroundStyle(p.quality == .poor ? Color.red : (p.quality == .fair ? Color.orange : Color.green))
+                    .foregroundStyle(p.quality == .poor ? Color.red : (p.quality == .fair ? Color.orange : SoloStyle.green))
                 Text(String(format: "Counts as you from a voice match of %.2f.", p.threshold)
                      + (p.quality == .poor ? " Retrain recommended: in a quiet moment, speak as you do when dictating." : ""))
                     .font(.caption).foregroundStyle(.secondary)

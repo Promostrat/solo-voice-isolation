@@ -8,12 +8,9 @@ struct DictationKeySection: View {
     let openAccessibilitySettings: () -> Void
 
     var body: some View {
-        Section("Dictation key") {
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle("Hold F18 until dictation audio is delivered", isOn: $isOn)
-                Text("When F18 stops dictation, the app passes it on once your last words have reached the dictating app (at most 2 s later).")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        Section {
+            Toggle(isOn: $isOn) {
+                SettingsLabel("Hold F18 until dictation audio is delivered", "keyboard")
             }
             if isOn && (state == .notResponding || state == .indicatorNotFound) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -24,27 +21,33 @@ struct DictationKeySection: View {
                         .foregroundStyle(Color.orange)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(state == .notResponding
-                         ? "Until you quit and reopen Mac Voice Isolator, F18 goes straight to the dictating app, so the end of a dictation can be cut off again."
+                         ? "Until you quit and reopen \(SoloText.appName), F18 goes straight to the dictating app, so the end of a dictation can be cut off again."
                          : "F18 goes straight to the dictating app, so the end of a dictation can be cut off again. Holding resumes by itself once Raycast's indicator is seen during a dictation.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else if isOn {
-                LabeledContent("Accessibility") {
+                LabeledContent {
                     Label(statusText, systemImage: state == .active ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(state == .active ? Color.green : Color.orange)
+                        .foregroundStyle(state == .active ? SoloStyle.green : Color.orange)
+                } label: {
+                    SettingsLabel("Accessibility", "accessibility")
                 }
                 if state != .active {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(state == .failed
-                             ? "macOS didn't let the app watch the F18 key, so F18 works as before. Turning Mac Voice Isolator off and on again in the Accessibility list usually fixes it."
-                             : "Until Mac Voice Isolator is allowed in Accessibility, F18 works as before.")
+                             ? "macOS didn't let the app watch the F18 key, so F18 works as before. Turning \(SoloText.appName) off and on again in the Accessibility list usually fixes it."
+                             : "Until \(SoloText.appName) is allowed in Accessibility, F18 works as before.")
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Open Accessibility Settings...", action: openAccessibilitySettings)
                     }
                 }
             }
+        } header: {
+            SectionHeader("Dictation key",
+                          info: "When F18 stops dictation, \(SoloText.appName) passes it on once your last words have "
+                              + "reached the dictating app (at most 2 s later).")
         }
     }
 
