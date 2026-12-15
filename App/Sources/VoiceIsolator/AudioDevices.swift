@@ -155,6 +155,10 @@ private var activeUsersAddress = AudioObjectPropertyAddress(
     mScope: kAudioObjectPropertyScopeGlobal,
     mElement: kAudioObjectPropertyElementMain)
 
+/// Last driver/macOS listener disagreement logged, so it's logged once per change.
+/// Main thread only (every caller of virtualMicUsers runs there).
+private var disagreementLogged: String?
+
 extension AudioDevices {
     /// Number of call apps listening to the virtual mic, or nil when the
     /// installed driver is too old to report it.
@@ -175,9 +179,11 @@ extension AudioDevices {
         // trust that and log any disagreement. The driver's change notification
         // still tells us when to re-check.
         if #available(macOS 14.0, *), let real = processesReading(device) {
-            if real != driverCount {
+            if real != driverCount, disagreementLogged != "\(driverCount)/\(real)" {
+                disagreementLogged = "\(driverCount)/\(real)"
                 Diag.note("virtual mic: driver reports \(driverCount) listener(s), macOS reports \(real); using macOS")
             }
+            if real == driverCount { disagreementLogged = nil }
             return real
         }
         return driverCount
@@ -230,6 +236,33 @@ final class VirtualMicUsageWatcher {
     private let device: AudioDeviceID
     private var address = activeUsersAddress
     private var block: AudioObjectPropertyListenerBlock?
+    // Fork (15 Dec 2026): the driver's count can stick at 1 (a phantom listener).
+    // Then a real app starting to listen doesn't change it, no notification comes,
+    // and the mic stayed closed: Raycast got silence until the panel was opened.
+    // So also watch what macOS itself reports: the list of audio processes and
+    // each one's "is reading input" flag. Event-driven, nothing polled.
+    private var processListAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyProcessObjectList,
+        mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    private var runningInputAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioProcessPropertyIsRunningInput,
+        mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    private var processBlock: AudioObjectPropertyListenerBlock?
+    private var listBlock: AudioObjectPropertyListenerBlock?
+    private var watchedProcesses: [AudioObjectID] = []
+    // Fork (15 Dec 2026, second fix): on his Mac Raycast started reading at 12:30:44 and none
+    // of the notifications above arrived, though macOS's list of readers was right. The
+    // virtual mic's own "running somewhere" flag did flip. So also listen to that flag, and
+    // as a backstop check it twice a second (one cheap property read). On each flip, and
+    // every 2 s while it's on, ask for a re-check; the decision itself still comes from
+    // macOS's list of readers (AudioDevices.virtualMicUsers).
+    private var runningAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+        mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    private var runningBlock: AudioObjectPropertyListenerBlock?
+    private var pollTimer: Timer?
+    private var lastRunning: Bool?
+    private var runningTicks = 0
 
     init(device: AudioDeviceID, onChange: @escaping () -> Void) {
         self.device = device
@@ -242,11 +275,89 @@ final class VirtualMicUsageWatcher {
         }
         self.block = block
         AudioObjectAddPropertyListenerBlock(device, &address, DispatchQueue.main, block)
+
+        runningBlock = block
+        AudioObjectAddPropertyListenerBlock(device, &runningAddress, DispatchQueue.main, block)
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let running = self.isRunningSomewhere()
+            defer { self.lastRunning = running }
+            if running != self.lastRunning {
+                self.runningTicks = 0
+                if self.lastRunning != nil { onChange() }
+            } else if running {
+                self.runningTicks += 1
+                if self.runningTicks % 4 == 0 { onChange() }
+            }
+        }
+        pollTimer?.tolerance = 0.1
+
+        if #available(macOS 14.0, *) {
+            processBlock = block
+            listBlock = { [weak self] _, _ in
+                self?.rewatchProcesses()
+                onChange()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { onChange() }
+            }
+            if let listBlock {
+                AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
+                                                    &processListAddress, DispatchQueue.main, listBlock)
+            }
+            rewatchProcesses()
+        }
+    }
+
+    private func isRunningSomewhere() -> Bool {
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &runningAddress, 0, nil, &size, &value) == noErr && value != 0
+    }
+
+    /// Listens to every audio process's "is reading input" flag (the list changes as apps come and go).
+    private func rewatchProcesses() {
+        guard let processBlock else { return }
+        for p in watchedProcesses {
+            AudioObjectRemovePropertyListenerBlock(p, &runningInputAddress, DispatchQueue.main, processBlock)
+        }
+        var size: UInt32 = 0
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(system, &processListAddress, 0, nil, &size) == noErr else {
+            watchedProcesses = []
+            return
+        }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        if !ids.isEmpty, AudioObjectGetPropertyData(system, &processListAddress, 0, nil, &size, &ids) != noErr {
+            ids = []
+        }
+        // Our own mic starting and stopping isn't news (and would trigger needless checks).
+        let me = getpid()
+        watchedProcesses = ids.filter { p in
+            var a = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyPID, mScope: kAudioObjectPropertyScopeGlobal,
+                                               mElement: kAudioObjectPropertyElementMain)
+            var pid: pid_t = 0
+            var size = UInt32(MemoryLayout<pid_t>.size)
+            return AudioObjectGetPropertyData(p, &a, 0, nil, &size, &pid) == noErr && pid != me
+        }.filter {
+            AudioObjectAddPropertyListenerBlock($0, &runningInputAddress, DispatchQueue.main, processBlock) == noErr
+        }
     }
 
     deinit {
+        pollTimer?.invalidate()
         if let block {
             AudioObjectRemovePropertyListenerBlock(device, &address, DispatchQueue.main, block)
+        }
+        if let runningBlock {
+            AudioObjectRemovePropertyListenerBlock(device, &runningAddress, DispatchQueue.main, runningBlock)
+        }
+        if let processBlock {
+            for p in watchedProcesses {
+                AudioObjectRemovePropertyListenerBlock(p, &runningInputAddress, DispatchQueue.main, processBlock)
+            }
+        }
+        if let listBlock {
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
+                                                   &processListAddress, DispatchQueue.main, listBlock)
         }
     }
 }

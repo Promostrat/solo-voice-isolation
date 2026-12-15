@@ -10,6 +10,9 @@
 #include <dispatch/dispatch.h>
 #endif
 
+static void raise_peak(float *p, float v);
+static float block_peak(const float *x, size_t n);
+
 // ---------------------------------------------------------------------------
 // Ring buffer
 
@@ -129,6 +132,121 @@ void vi_ring_clear(vi_ring *r)
 }
 
 // ---------------------------------------------------------------------------
+// Output timeline (Promostrat fork, 1.3.2): see the picture in CAudioIO.h.
+//
+// Two layers over one absolute sample position: processed (written by the processing
+// thread) and raw (written by the feeder, `raw_lead` samples ahead of its input position).
+// Each layer is valid on [from, end). A writer that skips ahead stores `from` before `end`;
+// the reader loads `end` before `from`, so it never trusts stale samples. Writers never write
+// at or beyond read_pos + capacity, so they never touch what the reader may still read.
+
+#define VI_FADE 240                       // 5 ms crossfade between the layers
+#define VI_MODEL_RING (1u << 18)          // 5.4 s of 48 kHz audio queued for processing
+#define VI_FAIL_OPEN_MARGIN 5760u         // 120 ms of processing time covered by the cushion
+#define VI_LEGACY_MARGIN 2400u            // 1.3.1's 50 ms
+
+struct vi_timeline {
+    float *proc;
+    float *raw;
+    size_t cap;  // power of two
+    size_t mask;
+    _Atomic uint64_t proc_from, proc_end;
+    _Atomic uint64_t raw_from, raw_end;
+    _Atomic uint64_t head;      // mic samples fed so far
+    _Atomic uint64_t read_pos;  // next position the reader plays
+    // Set by the processing thread, read by the feeder.
+    _Atomic uint32_t raw_lead;
+    _Atomic float raw_gain;
+    // Reader-only state.
+    int on_raw;                 // playing the raw layer
+    int fade_left;              // samples left of the current crossfade
+    float fade_from;            // raw gain at the start of a fade into raw
+    float ep, er;               // smoothed power of processed and raw (gain estimate)
+};
+
+static vi_timeline *timeline_create(size_t min_capacity)
+{
+    vi_timeline *t = calloc(1, sizeof(vi_timeline));
+    if (!t) {
+        return NULL;
+    }
+    t->cap = next_pow2(min_capacity < 2 ? 2 : min_capacity);
+    t->mask = t->cap - 1;
+    t->proc = calloc(t->cap, sizeof(float));
+    t->raw = calloc(t->cap, sizeof(float));
+    if (!t->proc || !t->raw) {
+        free(t->proc);
+        free(t->raw);
+        free(t);
+        return NULL;
+    }
+    atomic_init(&t->raw_gain, 1.f);
+    return t;
+}
+
+static void timeline_destroy(vi_timeline *t)
+{
+    if (t) {
+        free(t->proc);
+        free(t->raw);
+        free(t);
+    }
+}
+
+static void timeline_reset(vi_timeline *t)
+{
+    atomic_store(&t->proc_from, 0);
+    atomic_store(&t->proc_end, 0);
+    atomic_store(&t->raw_from, 0);
+    atomic_store(&t->raw_end, 0);
+    atomic_store(&t->head, 0);
+    atomic_store(&t->read_pos, 0);
+    t->on_raw = 0;
+    t->fade_left = 0;
+    t->fade_from = 1.f;
+    t->ep = 0;
+    t->er = 0;
+}
+
+/// Copies n samples to positions pos.. of one layer (wrapping).
+static void layer_copy(vi_timeline *t, float *layer, uint64_t pos, const float *x, size_t n, float gain)
+{
+    for (size_t i = 0; i < n; i++) {
+        float v = x[i] * gain;
+        if (gain != 1.f) {
+            v = v > 1.f ? 1.f : (v < -1.f ? -1.f : v);
+        }
+        layer[(pos + i) & t->mask] = v;
+    }
+}
+
+/// Stores x at positions pos.. of one layer whose valid range is [from, end). Returns how many
+/// were stored. Positions before `end` or already read are dropped; a start past `end` moves
+/// `from` (a gap); writes stop at read_pos + capacity.
+static size_t layer_write(vi_timeline *t, float *layer, _Atomic uint64_t *from, _Atomic uint64_t *end,
+                          uint64_t pos, const float *x, size_t n, float gain)
+{
+    uint64_t e = atomic_load_explicit(end, memory_order_relaxed);
+    uint64_t r = atomic_load_explicit(&t->read_pos, memory_order_acquire);
+    uint64_t lo = pos;
+    if (lo < e) lo = e;
+    if (lo < r) lo = r;
+    uint64_t hi = pos + n;
+    if (hi > r + t->cap) hi = r + t->cap;
+    if (hi <= lo) {
+        return 0;
+    }
+    if (lo > e) {
+        // A gap: what lies between is not this layer's.
+        atomic_store_explicit(from, lo, memory_order_release);
+        atomic_store_explicit(end, lo, memory_order_release);
+    }
+    layer_copy(t, layer, lo, x + (lo - pos), (size_t)(hi - lo), gain);
+    atomic_store_explicit(end, hi, memory_order_release);
+    return (size_t)(hi - lo);
+}
+
+// ---------------------------------------------------------------------------
 // Shared IO state
 
 vi_io *vi_io_create(size_t in_capacity, size_t out_capacity, uint32_t max_frames_per_callback)
@@ -138,19 +256,19 @@ vi_io *vi_io_create(size_t in_capacity, size_t out_capacity, uint32_t max_frames
         return NULL;
     }
     io->in_ring = vi_ring_create(in_capacity);
-    io->out_ring = vi_ring_create(out_capacity);
+    io->model_ring = vi_ring_create(VI_MODEL_RING);
+    io->tl = timeline_create(out_capacity);
     io->scratch_frames = max_frames_per_callback;
     io->scratch = calloc(max_frames_per_callback, sizeof(float));
-    if (!io->in_ring || !io->out_ring || !io->scratch) {
+    if (!io->in_ring || !io->model_ring || !io->tl || !io->scratch) {
         vi_io_destroy(io);
         return NULL;
     }
 #ifdef __APPLE__
     io->wakeup = (void *)dispatch_semaphore_create(0);
+    io->model_wakeup = (void *)dispatch_semaphore_create(0);
 #endif
-    io->prime_samples = 48000 / 20;  // 50 ms
-    io->max_samples = 48000 / 5;     // 200 ms
-    io->target_samples = 48000 / 10; // 100 ms
+    vi_io_set_pacing(io, 48000 / 25, true);
     return io;
 }
 
@@ -160,38 +278,252 @@ void vi_io_destroy(vi_io *io)
         return;
     }
     vi_ring_destroy(io->in_ring);
-    vi_ring_destroy(io->out_ring);
+    vi_ring_destroy(io->model_ring);
+    timeline_destroy(io->tl);
     free(io->scratch);
 #ifdef __APPLE__
     if (io->wakeup) {
         dispatch_release((dispatch_semaphore_t)io->wakeup);
     }
+    if (io->model_wakeup) {
+        dispatch_release((dispatch_semaphore_t)io->model_wakeup);
+    }
 #endif
     free(io);
 }
 
-bool vi_io_wait(vi_io *io, uint32_t timeout_ms)
+static bool wait_on(void *sem, uint32_t timeout_ms)
 {
 #ifdef __APPLE__
-    if (io->wakeup) {
+    if (sem) {
         dispatch_time_t t = dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeout_ms * 1000000LL);
-        return dispatch_semaphore_wait((dispatch_semaphore_t)io->wakeup, t) == 0;
+        return dispatch_semaphore_wait((dispatch_semaphore_t)sem, t) == 0;
     }
 #endif
-    (void)io;
+    (void)sem;
     (void)timeout_ms;
     return false;
+}
+
+bool vi_io_wait(vi_io *io, uint32_t timeout_ms)
+{
+    return wait_on(io->wakeup, timeout_ms);
+}
+
+bool vi_io_wait_model(vi_io *io, uint32_t timeout_ms)
+{
+    return wait_on(io->model_wakeup, timeout_ms);
 }
 
 void vi_io_reset(vi_io *io)
 {
     vi_ring_clear(io->in_ring);
-    vi_ring_clear(io->out_ring);
+    vi_ring_clear(io->model_ring);
+    timeline_reset(io->tl);
     io->input_peak = 0;
     io->output_peak = 0;
     io->underruns = 0;
     io->overflows = 0;
+    io->underrun_frames = 0;
+    io->fallback_frames = 0;
+    io->fallback_events = 0;
+    io->model_lost = 0;
+    io->startup_frames = 0;
     io->primed = false;
+}
+
+void vi_io_set_pacing(vi_io *io, uint32_t chunk, bool fail_open)
+{
+    const uint32_t ten_ms = 480;
+    uint32_t prime, target;
+    if (fail_open) {
+        prime = chunk + VI_FAIL_OPEN_MARGIN;
+        target = prime + 2 * ten_ms;
+    } else {
+        prime = chunk + VI_LEGACY_MARGIN;
+        target = chunk * 2 + VI_LEGACY_MARGIN;
+    }
+    __atomic_store_n(&io->prime_samples, prime, __ATOMIC_RELAXED);
+    __atomic_store_n(&io->target_samples, target, __ATOMIC_RELAXED);
+    __atomic_store_n(&io->max_samples, target + 11 * ten_ms, __ATOMIC_RELAXED);
+    __atomic_store_n(&io->fail_open, fail_open, __ATOMIC_RELEASE);
+}
+
+void vi_io_set_raw_lead(vi_io *io, uint32_t lead, float gain)
+{
+    atomic_store_explicit(&io->tl->raw_lead, lead, memory_order_relaxed);
+    atomic_store_explicit(&io->tl->raw_gain, gain, memory_order_relaxed);
+}
+
+uint64_t vi_io_head(vi_io *io)
+{
+    return atomic_load_explicit(&io->tl->head, memory_order_acquire);
+}
+
+void vi_io_feed(vi_io *io, const float *x, size_t n)
+{
+    __atomic_add_fetch(&io->feed_seq, 1, __ATOMIC_ACQ_REL); // odd: feeding
+    vi_timeline *t = io->tl;
+    uint64_t h = atomic_load_explicit(&t->head, memory_order_relaxed);
+    uint32_t lead = atomic_load_explicit(&t->raw_lead, memory_order_relaxed);
+    float gain = atomic_load_explicit(&t->raw_gain, memory_order_relaxed);
+    if (h == 0 && lead > 0 && atomic_load_explicit(&t->raw_end, memory_order_relaxed) == 0) {
+        // Before the first mic sample there was silence: the raw layer starts at position 0,
+        // so a slow first chunk isn't a dropout.
+        for (uint64_t p = 0; p < lead && p < t->cap; p++) {
+            t->raw[p & t->mask] = 0.f;
+        }
+        atomic_store_explicit(&t->raw_end, lead < t->cap ? lead : t->cap, memory_order_release);
+    }
+    layer_write(t, t->raw, &t->raw_from, &t->raw_end, h + lead, x, n, gain);
+    size_t queued = vi_ring_write(io->model_ring, x, n);
+    if (queued < n) {
+        __atomic_add_fetch(&io->model_lost, (uint64_t)(n - queued), __ATOMIC_RELEASE);
+    }
+    atomic_store_explicit(&t->head, h + n, memory_order_release);
+    __atomic_add_fetch(&io->feed_seq, 1, __ATOMIC_ACQ_REL); // even: done
+#ifdef __APPLE__
+    if (io->model_wakeup) {
+        dispatch_semaphore_signal((dispatch_semaphore_t)io->model_wakeup);
+    }
+#endif
+}
+
+uint64_t vi_io_model_resync(vi_io *io)
+{
+    for (;;) {
+        uint32_t s1 = __atomic_load_n(&io->feed_seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1) {
+            continue; // a feed is half done (a few microseconds)
+        }
+        vi_ring_clear(io->model_ring);
+        uint64_t h = atomic_load_explicit(&io->tl->head, memory_order_acquire);
+        if (__atomic_load_n(&io->feed_seq, __ATOMIC_ACQUIRE) == s1) {
+            // No feed ran in between: the queue is empty and the next sample in it is h.
+            return h;
+        }
+    }
+}
+
+size_t vi_io_write_processed(vi_io *io, uint64_t pos, const float *x, size_t n)
+{
+    vi_timeline *t = io->tl;
+    return layer_write(t, t->proc, &t->proc_from, &t->proc_end, pos, x, n, 1.f);
+}
+
+static bool layer_has(uint64_t p, uint64_t from, uint64_t end)
+{
+    return p >= from && p < end;
+}
+
+void vi_output_pull(vi_io *io, float *out, uint32_t frames)
+{
+    vi_timeline *t = io->tl;
+    const bool fail_open = __atomic_load_n(&io->fail_open, __ATOMIC_ACQUIRE);
+    const uint64_t prime = __atomic_load_n(&io->prime_samples, __ATOMIC_RELAXED);
+    const uint64_t target = __atomic_load_n(&io->target_samples, __ATOMIC_RELAXED);
+    const uint64_t max = __atomic_load_n(&io->max_samples, __ATOMIC_RELAXED);
+    uint64_t r = atomic_load_explicit(&t->read_pos, memory_order_relaxed);
+    const uint64_t pe = atomic_load_explicit(&t->proc_end, memory_order_acquire);
+    const uint64_t pf = atomic_load_explicit(&t->proc_from, memory_order_acquire);
+    uint64_t re = 0, rf = 0;
+    if (fail_open) {
+        re = atomic_load_explicit(&t->raw_end, memory_order_acquire);
+        rf = atomic_load_explicit(&t->raw_from, memory_order_acquire);
+    }
+    // Where "now" is: the mic's arrival with fail-open (smooth), else the processed stream.
+    const uint64_t h = fail_open ? atomic_load_explicit(&t->head, memory_order_acquire) : pe;
+
+    // Keep latency bounded when the mic clock runs a bit faster than ours.
+    if (h > r + max) {
+        r = h - target;
+    }
+    if (!io->primed && h >= r + prime) {
+        io->primed = true;
+    }
+
+    uint32_t i = 0;
+    if (io->primed) {
+        // Mic clock a little slower than ours: while the processed audio is exact silence
+        // (the gate is shut), stretch it by a few samples rather than run dry later.
+        // Not while the raw mic plays or a fade runs: cutting that to silence would click.
+        if (fail_open && !t->on_raw && t->fade_left == 0 && h < r + prime - VI_FADE
+            && layer_has(r, pf, pe) && layer_has(r + frames - 1, pf, pe)) {
+            uint64_t want = (r + prime) - h;
+            bool silent = true;
+            for (uint32_t k = 0; k < frames && silent; k++) {
+                silent = t->proc[(r + k) & t->mask] == 0.f;
+            }
+            if (silent) {
+                uint32_t hold = want < frames ? (uint32_t)want : frames;
+                memset(out, 0, hold * sizeof(float));
+                i = hold;
+            }
+        }
+        for (; i < frames; i++) {
+            const uint64_t p = r;
+            const bool hp = layer_has(p, pf, pe);
+            const bool hr = fail_open && layer_has(p, rf, re);
+            float v;
+            if (hp) {
+                v = t->proc[p & t->mask];
+                const float raw = hr ? t->raw[p & t->mask] : 0.f;
+                if (t->on_raw) {
+                    // Back to processed audio: fade the raw mic out over 5 ms.
+                    t->on_raw = 0;
+                    t->fade_left = VI_FADE;
+                }
+                if (t->fade_left > 0 && hr) {
+                    const float w = 1.f - (float)t->fade_left / VI_FADE;
+                    v = w * v + (1.f - w) * raw;
+                    t->fade_left--;
+                } else {
+                    t->fade_left = 0;
+                }
+                if (hr) {
+                    // How loud the processed audio is next to the raw mic (the gate's gain),
+                    // smoothed over ~5 ms: a fade into raw starts from there.
+                    const float a = 1.f - 1.f / VI_FADE;
+                    t->ep = t->ep * a + v * v;
+                    t->er = t->er * a + raw * raw;
+                }
+            } else if (hr) {
+                const float raw = t->raw[p & t->mask];
+                if (!t->on_raw) {
+                    // Processing is late: the raw mic stands in, faded in from the level the
+                    // processed audio had, so a shut gate doesn't click open.
+                    t->on_raw = 1;
+                    t->fade_left = VI_FADE;
+                    t->fade_from = t->er > 1e-9f ? fminf(1.f, sqrtf(t->ep / t->er)) : 1.f;
+                    if (pe != 0) {
+                        __atomic_add_fetch(&io->fallback_events, 1, __ATOMIC_RELAXED);
+                    }
+                }
+                float g = 1.f;
+                if (t->fade_left > 0) {
+                    g = t->fade_from + (1.f - t->fade_from) * (1.f - (float)t->fade_left / VI_FADE);
+                    t->fade_left--;
+                }
+                v = raw * g;
+                // Before any processed audio exists the models are still loading: counted
+                // apart, so it isn't reported as the Mac being too busy.
+                __atomic_add_fetch(pe == 0 ? &io->startup_frames : &io->fallback_frames, 1, __ATOMIC_RELAXED);
+            } else {
+                // Nothing to play: a real dropout. Wait for a fresh cushion.
+                io->primed = false;
+                __atomic_add_fetch(&io->underruns, 1, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&io->underrun_frames, (uint64_t)(frames - i), __ATOMIC_RELAXED);
+                break;
+            }
+            out[i] = v;
+            r++;
+        }
+    }
+    if (i < frames) {
+        memset(out + i, 0, (frames - i) * sizeof(float));
+    }
+    atomic_store_explicit(&t->read_pos, r, memory_order_release);
+    raise_peak(&io->output_peak, block_peak(out, frames));
 }
 
 static float take_peak(float *p)
@@ -282,42 +614,17 @@ static OSStatus vi_output_render(void *inRefCon,
                           UInt32 inNumberFrames,
                           AudioBufferList *ioData)
 {
+    (void)ioActionFlags;
+    (void)inTimeStamp;
+    (void)inBusNumber;
     vi_io *io = (vi_io *)inRefCon;
     if (!ioData || ioData->mNumberBuffers == 0) {
         return noErr;
     }
-
     float *first = (float *)ioData->mBuffers[0].mData;
-    size_t frames = inNumberFrames;
-    size_t avail = vi_ring_available(io->out_ring);
-
-    // Keep latency bounded when the mic clock runs a bit faster than ours.
-    if (avail > io->max_samples) {
-        vi_ring_discard(io->out_ring, avail - io->target_samples);
-        avail = io->target_samples;
-    }
-
-    if (!io->primed && avail >= io->prime_samples) {
-        io->primed = true;
-    }
-
-    size_t got = 0;
-    if (io->primed) {
-        got = vi_ring_read(io->out_ring, first, frames);
-        if (got < frames) {
-            // Ran dry: play silence and wait for a fresh cushion.
-            io->primed = false;
-            __atomic_add_fetch(&io->underruns, 1, __ATOMIC_RELAXED);
-        }
-    }
-    if (got < frames) {
-        memset(first + got, 0, (frames - got) * sizeof(float));
-    }
-
-    raise_peak(&io->output_peak, block_peak(first, frames));
-
+    vi_output_pull(io, first, inNumberFrames);
     for (UInt32 b = 1; b < ioData->mNumberBuffers; b++) {
-        memcpy(ioData->mBuffers[b].mData, first, frames * sizeof(float));
+        memcpy(ioData->mBuffers[b].mData, first, inNumberFrames * sizeof(float));
     }
     return noErr;
 }
@@ -422,6 +729,97 @@ void vi_threads_describe(char *buf, size_t len)
     }
 }
 
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
+#include <pthread.h>
+#include <pthread/qos.h>
+
+static double abs_per_ns(void)
+{
+    static mach_timebase_info_data_t tb;
+    if (tb.denom == 0) {
+        mach_timebase_info(&tb);
+    }
+    return (double)tb.denom / (double)tb.numer;
+}
+
+int vi_thread_set_realtime(uint64_t period_ns, uint64_t computation_ns, uint64_t constraint_ns)
+{
+    const double k = abs_per_ns();
+    thread_time_constraint_policy_data_t p = {
+        .period = (uint32_t)(period_ns * k),
+        .computation = (uint32_t)(computation_ns * k),
+        .constraint = (uint32_t)(constraint_ns * k),
+        .preemptible = 1,
+    };
+    mach_port_t self = mach_thread_self();
+    kern_return_t kr = thread_policy_set(self, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p,
+                                         THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    mach_port_deallocate(mach_task_self(), self);
+    return kr;
+}
+
+int vi_thread_set_standard(void)
+{
+    mach_port_t self = mach_thread_self();
+    thread_time_constraint_policy_data_t tc;
+    mach_msg_type_number_t n = THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+    boolean_t get_default = FALSE;
+    kern_return_t kr = thread_policy_get(self, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&tc, &n, &get_default);
+    if (kr != KERN_SUCCESS || get_default) {
+        // Not real-time: leave the thread's QoS class alone (an explicit Mach policy would
+        // opt it out of QoS for good).
+        mach_port_deallocate(mach_task_self(), self);
+        return KERN_SUCCESS;
+    }
+    thread_standard_policy_data_t p = {0};
+    kr = thread_policy_set(self, THREAD_STANDARD_POLICY, (thread_policy_t)&p, THREAD_STANDARD_POLICY_COUNT);
+    if (kr == KERN_SUCCESS) {
+        // After a Mach policy, QoS can't be set again; precedence gives the same band as
+        // user-interactive (31 + 15 = 46), as 1.3.1 ran this thread.
+        thread_precedence_policy_data_t pp = {.importance = 15};
+        kr = thread_policy_set(self, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&pp, THREAD_PRECEDENCE_POLICY_COUNT);
+    }
+    mach_port_deallocate(mach_task_self(), self);
+    return kr;
+}
+
+void vi_thread_describe_self(char *buf, size_t len)
+{
+    mach_port_t self = mach_thread_self();
+    thread_extended_info_data_t ext;
+    mach_msg_type_number_t count = THREAD_EXTENDED_INFO_COUNT;
+    int pri = -1, policy = -1;
+    if (thread_info(self, THREAD_EXTENDED_INFO, (thread_info_t)&ext, &count) == KERN_SUCCESS) {
+        pri = ext.pth_priority;
+        policy = ext.pth_policy;
+    }
+    thread_time_constraint_policy_data_t tc;
+    mach_msg_type_number_t n = THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+    boolean_t get_default = FALSE;
+    kern_return_t kr = thread_policy_get(self, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&tc, &n, &get_default);
+    mach_port_deallocate(mach_task_self(), self);
+    if (kr == KERN_SUCCESS && !get_default && tc.period + tc.constraint > 0) {
+        const double ms = 1.0 / abs_per_ns() / 1e6;
+        // The kernel keeps the requested policy but demotes a real-time thread that runs ~1 s
+        // without blocking (fail-safe): judge by what it is running at now.
+        const bool running_rt = policy == POLICY_RR && pri >= 96;
+        snprintf(buf, len, "%s (period %.1f ms, computation %.1f ms, constraint %.1f ms), priority %d, policy %d",
+                 running_rt ? "real-time" : "real-time requested but DEMOTED by the kernel",
+                 tc.period * ms, tc.computation * ms, tc.constraint * ms, pri, policy);
+    } else {
+        qos_class_t qos = QOS_CLASS_UNSPECIFIED;
+        int rel = 0;
+        pthread_get_qos_class_np(pthread_self(), &qos, &rel);
+        const char *name = qos == QOS_CLASS_USER_INTERACTIVE ? "user-interactive"
+            : qos == QOS_CLASS_USER_INITIATED ? "user-initiated"
+            : qos == QOS_CLASS_DEFAULT ? "default"
+            : qos == QOS_CLASS_UTILITY ? "utility"
+            : qos == QOS_CLASS_BACKGROUND ? "background" : "unspecified";
+        snprintf(buf, len, "standard, QoS %s, priority %d, policy %d", name, pri, policy);
+    }
+}
+
 OSStatus vi_attach_input(vi_io *io, AudioUnit unit)
 {
     io->input_unit = (void *)unit;
@@ -435,6 +833,26 @@ OSStatus vi_attach_output(vi_io *io, AudioUnit unit)
     AURenderCallbackStruct cb = {.inputProc = vi_output_render, .inputProcRefCon = io};
     return AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback,
                                 kAudioUnitScope_Input, 0, &cb, sizeof(cb));
+}
+
+#else
+
+int vi_thread_set_realtime(uint64_t period_ns, uint64_t computation_ns, uint64_t constraint_ns)
+{
+    (void)period_ns;
+    (void)computation_ns;
+    (void)constraint_ns;
+    return -1;
+}
+
+int vi_thread_set_standard(void)
+{
+    return -1;
+}
+
+void vi_thread_describe_self(char *buf, size_t len)
+{
+    snprintf(buf, len, "unknown");
 }
 
 #endif

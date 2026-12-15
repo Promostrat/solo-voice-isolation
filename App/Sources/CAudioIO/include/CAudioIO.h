@@ -46,45 +46,123 @@ void vi_ring_clear(vi_ring *ring);
 
 // ---------------------------------------------------------------------------
 // Shared state for the two CoreAudio callbacks.
+//
+// Since 1.3.2 the path is (Promostrat fork):
+//
+//   mic AUHAL --> in_ring --> [feeder thread: to 48 kHz, vi_io_feed] --+--> model_ring --> [processing thread]
+//                                                                      |                         |
+//                                                                      v                         v
+//                                              raw layer of the output timeline    processed layer
+//                                                                      \________________________/
+//                                                                                   |
+//                                                                   vi_output_pull --> virtual mic
+//
+// The output timeline is indexed by absolute sample position. The processing thread writes
+// each processed chunk at the position of its first input sample; the feeder writes the raw
+// mic at (input position + raw_lead), raw_lead being the processing's own delay (the voice
+// gate's look-ahead), so a raw sample and the processed sample at one position are the
+// same moment of sound. The reader plays the processed layer, and when the processing is late
+// for a position (busy Mac) plays the raw layer there instead ("fail open"), with short
+// fades both ways, and counts it. Only with neither layer present is it a dropout.
+
+typedef struct vi_timeline vi_timeline; // opaque; see CAudioIO.c
 
 typedef struct vi_io {
-    vi_ring *in_ring;   // mic samples at the mic's sample rate
-    vi_ring *out_ring;  // processed samples at 48 kHz
+    vi_ring *in_ring;    // mic samples at the mic's sample rate (input callback -> feeder)
+    vi_ring *model_ring; // 48 kHz mic samples (feeder -> processing thread)
+    vi_timeline *tl;     // output timeline (feeder + processing thread -> output callback)
 
     void *input_unit;   // AudioUnit of the mic AUHAL
     float *scratch;     // render buffer for the mic callback
     uint32_t scratch_frames;
 
     void *wakeup;       // dispatch_semaphore_t signalled after each mic block (owned)
+    void *model_wakeup; // dispatch_semaphore_t signalled after each vi_io_feed (owned)
 
-    // Output pacing, in samples at 48 kHz. Written by Swift, read by the
-    // output callback.
+    // Output pacing, in samples at 48 kHz (vi_io_set_pacing). Read by the output callback.
     uint32_t prime_samples;    // wait for this much audio before playing
     uint32_t max_samples;      // drop audio above this to cap latency
     uint32_t target_samples;   // trim down to this when above max
+    bool fail_open;            // raw layer may stand in for late processed audio
 
-    // Stats written by the callbacks, read by the UI. Plain 32-bit stores
-    // are atomic on arm64; values are only used for display.
+    // Stats written by the callbacks and the feeder, read by the UI and the log (relaxed
+    // atomics; values are only reported).
     float input_peak;
     float output_peak;
-    uint32_t underruns;
-    uint32_t overflows;
+    uint32_t underruns;        // dropouts: the virtual mic got silence (no audio at all)
+    uint32_t overflows;        // mic audio lost because the feeder fell behind
+    uint64_t underrun_frames;  // silent frames because of dropouts
+    uint64_t fallback_frames;  // frames played from the raw mic because processing was late
+    uint32_t fallback_events;  // stretches of those
+    uint64_t model_lost;       // 48 kHz samples the processing thread never got (its ring was full)
+    uint64_t startup_frames;   // raw frames played before the first processed audio (models loading)
+    uint32_t feed_seq;         // odd while vi_io_feed runs (lets vi_io_model_resync read a consistent position)
     bool primed;
 } vi_io;
 
 vi_io *vi_io_create(size_t in_capacity, size_t out_capacity, uint32_t max_frames_per_callback);
 void vi_io_destroy(vi_io *io);
 
-/// Clears both rings and stats. Call only while both units are stopped.
+/// Clears the rings, the timeline and the stats. Call only while both units and both
+/// threads are stopped.
 void vi_io_reset(vi_io *io);
 
-/// Blocks the processing thread until the mic delivered audio or the timeout
-/// passed. Returns true if woken by audio.
+/// Blocks the feeder until the mic delivered audio or the timeout passed. Returns true if
+/// woken by audio.
 bool vi_io_wait(vi_io *io, uint32_t timeout_ms);
+
+/// Blocks the processing thread until the feeder delivered audio or the timeout passed.
+bool vi_io_wait_model(vi_io *io, uint32_t timeout_ms);
+
+/// Output pacing for one processing chunk. With fail-open the cushion covers a chunk plus
+/// 120 ms of processing (a speaker-embedding chunk takes up to ~110 ms; the old 50 ms made the
+/// steady dropouts), measured from the mic's own arrival, which is smooth. Without fail-open
+/// the 1.3.1 values are kept (the processed stream arrives in whole chunks).
+void vi_io_set_pacing(vi_io *io, uint32_t chunk_samples, bool fail_open);
+
+/// Processing thread: how far ahead of its input position each raw sample goes on the
+/// timeline (its own delay), and the output gain to apply to the raw layer.
+void vi_io_set_raw_lead(vi_io *io, uint32_t lead_samples, float gain);
+
+/// Feeder: n mic samples at 48 kHz. Writes the raw layer, queues them for the processing
+/// thread (counting any it has no room for in model_lost) and wakes it.
+void vi_io_feed(vi_io *io, const float *x, size_t n);
+
+/// Mic samples fed so far (the position of the next one).
+uint64_t vi_io_head(vi_io *io);
+
+/// Processing thread: empties its queue and returns the timeline position of the next sample
+/// it will read, read consistently with the feeder (it never runs while a feed is half done).
+/// Use after the queue overflowed (model_lost changed) or to skip a backlog: samples lost to a
+/// full queue come after everything still in it, so counting can't place them.
+uint64_t vi_io_model_resync(vi_io *io);
+
+/// Processing thread: n processed samples for timeline positions pos, pos+1, ... Positions
+/// the reader has already passed are dropped (too late); positions must not go backwards.
+/// Skipping ahead leaves a gap the raw layer covers. Returns how many were stored.
+size_t vi_io_write_processed(vi_io *io, uint64_t pos, const float *x, size_t n);
+
+/// Output side: the next `frames` samples for the virtual mic (realtime safe).
+void vi_output_pull(vi_io *io, float *out, uint32_t frames);
 
 /// Reads and clears a peak value (for level meters).
 float vi_io_take_input_peak(vi_io *io);
 float vi_io_take_output_peak(vi_io *io);
+
+/// Time-constraint (real-time) scheduling for the calling thread: period, the computation it
+/// may use per period and the deadline, in nanoseconds (the kernel caps computation at 50 ms
+/// and raises it to at least half the constraint). Returns the Mach result.
+int vi_thread_set_realtime(uint64_t period_ns, uint64_t computation_ns, uint64_t constraint_ns);
+
+/// Leaves real-time scheduling for normal scheduling in the user-interactive band
+/// (priority 46); a thread that isn't real-time keeps its QoS class untouched. Returns the
+/// Mach result.
+int vi_thread_set_standard(void);
+
+/// What the calling thread's scheduling actually is now, read back from the kernel:
+/// "real-time (period 80.0 ms, computation 50.0 ms, constraint 80.0 ms), priority 97" or
+/// "standard, priority 46".
+void vi_thread_describe_self(char *buf, size_t len);
 
 #ifdef __APPLE__
 #include <AudioToolbox/AudioToolbox.h>

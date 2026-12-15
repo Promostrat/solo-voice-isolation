@@ -39,6 +39,9 @@ enum IsolationMode: String, CaseIterable, Identifiable {
 
     var usesVoiceFilter: Bool { self == .voiceFilter || self == .speakerGateVoiceFilter }
 
+    /// A gate alone (no VoxLock): its output keeps the input's exact length and timing.
+    var isGateOnly: Bool { self == .levelGate || self == .speakerGate }
+
     var gateKind: VoiceGate.Kind? {
         switch self {
         case .voiceFilter: return nil

@@ -29,7 +29,8 @@ final class AudioPipeline {
     let modelCache = ModelCache()
 
     init() {
-        // ~1.3 s of headroom in each ring; at most 8192 frames per mic callback.
+        // ~1.3 s of headroom in the mic ring and the output timeline; at most 8192 frames per
+        // mic callback.
         io = vi_io_create(65536, 65536, 8192)!
     }
 
@@ -90,6 +91,12 @@ final class AudioPipeline {
 
     var underruns: UInt32 { io.pointee.underruns }
     var overflows: UInt32 { io.pointee.overflows }
+    /// Audio the virtual mic got from the raw mic because processing was late (48 kHz
+    /// frames), and in how many stretches (fail-open, 1.3.2).
+    var unfilteredFrames: UInt64 { io.pointee.fallback_frames }
+    var unfilteredStretches: UInt32 { io.pointee.fallback_events }
+    /// Whether the raw mic stands in for late processing with the current settings.
+    var failsOpen: Bool { io.pointee.fail_open }
 
     // MARK: - AUHAL setup
 

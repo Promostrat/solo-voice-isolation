@@ -248,8 +248,11 @@ final class ModelCache {
 }
 
 /// Runs the AI models on a dedicated thread between the two realtime callbacks:
-/// mic ring (device rate) -> 48 kHz -> [DPDFNet] -> ["Only my voice": VoxLock and/or a
-/// voice gate, see IsolationStage] -> out ring.
+/// mic ring (device rate) -> [feeder thread] 48 kHz -> processing queue -> [processing thread]
+/// [DPDFNet] -> ["Only my voice": VoxLock and/or a voice gate, see IsolationStage] -> output
+/// timeline. The feeder also puts the raw mic on the timeline, so when the processing is late
+/// (busy Mac) the virtual mic plays the raw mic for that stretch instead of silence (see
+/// FailOpenPlan and CAudioIO.h). Since 1.3.2.
 final class Processor {
     static let rate = 48000
 
@@ -268,6 +271,12 @@ final class Processor {
         var gateOpenFraction: Double?
         /// Gate modes: what the gate is doing right now (panel readout); nil otherwise.
         var voiceMatch: VoiceGate.LiveMatch?
+        /// The processing thread's scheduling as read back from the kernel (diagnostics).
+        var threadPolicy: String?
+        /// Times the processing thread skipped a backlog it could no longer catch up on.
+        var backlogSkips = 0
+        /// Raw mic frames played while the models were still loading (cold start).
+        var startupUnfilteredFrames: UInt64 = 0
     }
 
     private let io: UnsafeMutablePointer<vi_io>
@@ -285,6 +294,9 @@ final class Processor {
     private var running = false
     private var thread: Thread?
     private let done = DispatchSemaphore(value: 0)
+    /// Feeder: mic ring -> 48 kHz -> raw layer and processing queue (light; real-time).
+    private var feederThread: Thread?
+    private let feederDone = DispatchSemaphore(value: 0)
 
     private var stats = Stats()
 
@@ -380,7 +392,22 @@ final class Processor {
         lock.lock()
         startedAt = DispatchTime.now()
         running = true
+        let o = options
         lock.unlock()
+        // Before any audio flows: the pacing and the raw lead the processing will most likely
+        // use (corrected by the processing thread once its stage is built), so the first
+        // second isn't fed with the wrong lead.
+        let isolating = o.enabled && o.onlyMyVoice
+        let plan = FailOpenPlan.make(enabled: o.enabled, noiseFilter: o.enabled && o.removeNoise, isolating: isolating,
+                                     gateOnly: isolating && o.isolation.isGateOnly,
+                                     lookAheadSamples: Self.lookAheadSamples)
+        vi_io_set_pacing(io, UInt32(o.chunkMs * Self.rate / 1000), plan.failOpen)
+        vi_io_set_raw_lead(io, UInt32(plan.rawLeadSamples), Self.gain(o))
+        let f = Thread { [weak self] in self?.runFeeder() }
+        f.name = "VoiceIsolator.Feeder"
+        f.qualityOfService = .userInteractive
+        feederThread = f
+        f.start()
         let t = Thread { [weak self] in self?.run() }
         t.name = "VoiceIsolator.Processor"
         t.qualityOfService = .userInteractive
@@ -397,16 +424,101 @@ final class Processor {
         if wasRunning, thread != nil {
             done.wait()
         }
+        if wasRunning, feederThread != nil {
+            feederDone.wait()
+        }
         thread = nil
+        feederThread = nil
+    }
+
+    static let lookAheadSamples = VoiceGate.rate * VoiceGate.lookAheadMs / 1000
+
+    /// Output gain as a factor (pass-through when processing is off, as before).
+    static func gain(_ o: ProcessingOptions) -> Float {
+        o.enabled && o.outputGainDB != 0 ? powf(10, o.outputGainDB / 20) : 1
+    }
+
+    // MARK: - Feeder thread
+
+    /// Mic ring -> 48 kHz -> vi_io_feed (raw layer + processing queue). Also keeps the raw
+    /// tap for the replay report, so it holds every block even when the processing skips.
+    private func runFeeder() {
+        defer { feederDone.signal() }
+        // Small and bounded work (a resampler and copies), woken by every mic block.
+        let ten = UInt64(10_000_000)
+        let kr = vi_thread_set_realtime(ten, ten / 5, ten / 2)
+        Diag.note("feeder thread: \(Self.describeThreadPolicy())\(kr == 0 ? "" : " (real-time refused, error \(kr))")")
+
+        let inResampler: StreamResampler? =
+            inputRate == Double(Self.rate) ? nil : StreamResampler(from: inputRate, to: Double(Self.rate))
+        let readCapacity = 16384
+        var readBuffer = [Float](repeating: 0, count: readCapacity)
+        // Raw tap for the replay report: the newest 2 minutes of this session,
+        // handed over when the thread stops (before stop() returns).
+        var rawTap = RawRing(capacity: RawCaptureStore.maxSamples)
+        defer {
+            let raw = rawTap.ordered()
+            lock.lock()
+            sessionRaw = raw
+            lock.unlock()
+        }
+        while true {
+            lock.lock()
+            let keepGoing = running
+            lock.unlock()
+            if !keepGoing { break }
+            _ = vi_io_wait(io, 20)
+            let n = vi_ring_read(io.pointee.in_ring, &readBuffer, readCapacity)
+            if n == 0 { continue }
+            // A 48 kHz mic (the usual case) is fed straight from the read buffer; only a
+            // resampled one or a block kept for the replay report allocates. (This thread
+            // isn't CoreAudio's I/O thread, so the resampler's allocations and the short
+            // lock below are tolerable; they are kept off the common path anyway.)
+            var resampled: [Float]?
+            if let inResampler {
+                resampled = inResampler.process(Array(readBuffer[0..<n]))
+                if resampled!.isEmpty { continue }
+                resampled!.withUnsafeBufferPointer { vi_io_feed(io, $0.baseAddress, $0.count) }
+            } else {
+                readBuffer.withUnsafeBufferPointer { vi_io_feed(io, $0.baseAddress, n) }
+            }
+            // Raw 48 kHz block, before any processing or gain. Only dictation
+            // (an app listening) is collected; never voice training or a preview.
+            lock.lock()
+            let keepRaw = MicDemand.keepsRawBlock(collectingDictation: collectingDictation,
+                                                  enrolling: captureTarget > 0)
+            lock.unlock()
+            if keepRaw { rawTap.append(resampled ?? Array(readBuffer[0..<n])) }
+        }
+    }
+
+    static func describeThreadPolicy() -> String {
+        var buf = [CChar](repeating: 0, count: 200)
+        vi_thread_describe_self(&buf, buf.count)
+        return String(cString: buf)
+    }
+
+    /// Sets the processing thread's scheduling for this plan and returns what the kernel
+    /// reports back (logged, so the policy is verified rather than assumed).
+    private func applyThreadPolicy(realtime: Bool, chunkMs: Int) -> String {
+        if realtime {
+            // One chunk per period, due within the period. The kernel caps the computation
+            // at 50 ms; a voice-match chunk overruns it about 2x (5x at 20 ms chunks). That
+            // is harmless while the thread blocks between chunks (measured: never demoted);
+            // only ~1 s of running without blocking gets it demoted, which the log shows.
+            let period = UInt64(chunkMs) * 1_000_000
+            let kr = vi_thread_set_realtime(period, min(period, 50_000_000), period)
+            let got = Self.describeThreadPolicy()
+            return kr == 0 ? got : "real-time refused (error \(kr)); \(got)"
+        }
+        _ = vi_thread_set_standard()
+        return Self.describeThreadPolicy()
     }
 
     // MARK: - Processing thread
 
     private func run() {
         defer { done.signal() }
-
-        let inResampler: StreamResampler? =
-            inputRate == Double(Self.rate) ? nil : StreamResampler(from: inputRate, to: Double(Self.rate))
 
         var held = cache.checkout()
         defer { cache.checkin(held) }
@@ -421,10 +533,11 @@ final class Processor {
         var seenProfile = 0
         var voiceSampleSet = false   // VoxLock holds the current sample
 
-        let readCapacity = 16384
-        var readBuffer = [Float](repeating: 0, count: readCapacity)
-        var pending: [Float] = []
-        pending.reserveCapacity(Self.rate)
+        // Queue bookkeeping: which chunk next, where its output goes, backlog skips.
+        let pump = ChunkPump(io: io, maxChunk: Self.rate)
+        var plan = FailOpenPlan(failOpen: io.pointee.fail_open, rawLeadSamples: 0, realtime: false)
+        var policyChunkMs = 0
+        var startupLogged = false
         var loadEMA = 0.0
         var sessionChunks = 0, sessionSlow = 0
         var sessionLoadSum = 0.0, sessionMaxLoad = 0.0
@@ -438,16 +551,6 @@ final class Processor {
                 gateOpen += g.samplesOpen
             }
         }
-        // Raw tap for the replay report: the newest 2 minutes of this session,
-        // handed over when the thread stops (before stop() returns).
-        var rawTap = RawRing(capacity: RawCaptureStore.maxSamples)
-        defer {
-            let raw = rawTap.ordered()
-            lock.lock()
-            sessionRaw = raw
-            lock.unlock()
-        }
-
         while true {
             lock.lock()
             let keepGoing = running
@@ -461,9 +564,9 @@ final class Processor {
 
             // Apply option or voice changes. Models are loaded lazily, once.
             if ov != seenOptions || vv != seenVoice || pv != seenProfile {
-                if o.chunkMs != opts.chunkMs || seenOptions == -1 {
-                    applyPacing(chunkMs: o.chunkMs)
-                }
+                // Model loads (up to a second) never run under real-time scheduling: the
+                // kernel would demote the thread. The plan below sets it again.
+                if plan.realtime { _ = vi_thread_set_standard() }
                 var error: String?
                 if o.enabled, o.removeNoise, held.noise == nil, let m = models {
                     held.noise = ModelCache.loadNoise(m)
@@ -530,6 +633,26 @@ final class Processor {
                     }
                     Diag.note("only my voice: \(mode.title) \(stage == nil ? "NOT running" : "ready")")
                 }
+                // Fail-open, raw lead and scheduling for what now runs (FailOpenPlan).
+                let noiseOn = o.enabled && o.removeNoise && held.noise != nil
+                let isolatingNow = isolating && stage != nil
+                let newPlan = FailOpenPlan.make(enabled: o.enabled, noiseFilter: noiseOn, isolating: isolatingNow,
+                                                gateOnly: isolatingNow && stage?.mode.isGateOnly == true,
+                                                lookAheadSamples: Self.lookAheadSamples)
+                if newPlan != plan || o.chunkMs != opts.chunkMs || seenOptions == -1 {
+                    vi_io_set_pacing(io, UInt32(o.chunkMs * Self.rate / 1000), newPlan.failOpen)
+                }
+                let lead = pump.setPlan(exact: newPlan.failOpen, stageDelay: newPlan.rawLeadSamples)
+                vi_io_set_raw_lead(io, UInt32(lead), Self.gain(o))
+                let got = applyThreadPolicy(realtime: newPlan.realtime, chunkMs: o.chunkMs)
+                if newPlan.realtime != plan.realtime || o.chunkMs != policyChunkMs || seenOptions == -1 {
+                    policyChunkMs = o.chunkMs
+                    Diag.note("processing thread: \(got); raw mic stands in when processing is late: \(newPlan.failOpen ? "yes" : "no (voice filter or noise filter in use)")")
+                    lock.lock()
+                    stats.threadPolicy = got
+                    lock.unlock()
+                }
+                plan = newPlan
                 opts = o
                 seenOptions = ov
                 seenVoice = vv
@@ -540,33 +663,30 @@ final class Processor {
                 lock.unlock()
             }
 
-            _ = vi_io_wait(io, 20)
-
-            let n = vi_ring_read(io.pointee.in_ring, &readBuffer, readCapacity)
-            if n == 0 { continue }
-
-            let raw = Array(readBuffer[0..<n])
-            if let inResampler {
-                pending.append(contentsOf: inResampler.process(raw))
-            } else {
-                pending.append(contentsOf: raw)
-            }
+            _ = vi_io_wait_model(io, 20)
 
             let chunk = opts.chunkMs * Self.rate / 1000
-            while pending.count >= chunk {
-                let block = Array(pending[0..<chunk])
-                pending.removeFirst(chunk)
-                // Raw 48 kHz block, before any processing or gain. Only dictation
-                // (an app listening) is collected; never voice training or a preview.
-                lock.lock()
-                let keepRaw = MicDemand.keepsRawBlock(collectingDictation: collectingDictation,
-                                                      enrolling: captureTarget > 0)
-                lock.unlock()
-                if keepRaw { rawTap.append(block) }
+            // Fell too far behind (a stall far longer than the cushion): skip to the newest
+            // audio rather than work through a backlog that is only ever played raw.
+            if let skipped = pump.skipBacklogIfNeeded(chunk: chunk) {
+                held.noise?.reset()
+                stage?.reset()
+                pump.stageReset()
+                if pump.skips <= 3 || pump.skips % 50 == 0 {
+                    Diag.note(String(format: "processing fell %.1f s behind; skipped to the newest audio (the raw mic covers the gap), skip %d this session",
+                                     skipped, pump.skips))
+                }
+            }
 
+            // At most the chunks queued now, so settings, the skip above, the stats and stop()
+            // are never held up by a feeder that keeps adding audio (1.3.2 review C1).
+            let processed = pump.pump(chunk: chunk, keepGoing: { [self] in
+                lock.lock()
+                defer { lock.unlock() }
+                return running
+            }) { block in
                 let started = DispatchTime.now().uptimeNanoseconds
                 var out = block
-
                 if opts.enabled {
                     if opts.removeNoise, let noise = held.noise {
                         out = noise.process(out, sampleRate: Self.rate)
@@ -583,19 +703,20 @@ final class Processor {
                 } else {
                     feedCapture(out)
                 }
-
-                if !out.isEmpty {
-                    _ = out.withUnsafeBufferPointer { vi_ring_write(io.pointee.out_ring, $0.baseAddress, $0.count) }
-                    if firstAudioMs == nil {
-                        firstAudioMs = Int((DispatchTime.now().uptimeNanoseconds - startedAt.uptimeNanoseconds) / 1_000_000)
-                    }
+                if !out.isEmpty, firstAudioMs == nil {
+                    firstAudioMs = Int((DispatchTime.now().uptimeNanoseconds - startedAt.uptimeNanoseconds) / 1_000_000)
                 }
 
                 chunksDone += 1
                 if chunksDone == 10 || chunksDone == 100 {
                     let raised = ModelCache.raiseWorkerThreads()
                     if raised > 0 { Diag.note("raised \(raised) more worker threads") }
-                    if chunksDone == 100 { Diag.note("thread priorities: \(ModelCache.describeThreads())") }
+                    if chunksDone == 100 {
+                        Diag.note("thread priorities: \(ModelCache.describeThreads())")
+                        // Read back what the kernel runs this thread at now: it demotes a
+                        // real-time thread that runs ~1 s without blocking.
+                        Diag.note("processing thread after 100 chunks: \(Self.describeThreadPolicy())")
+                    }
                 }
 
                 let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9
@@ -605,6 +726,17 @@ final class Processor {
                 sessionLoadSum += load
                 sessionMaxLoad = max(sessionMaxLoad, load)
                 if load > 1 { sessionSlow += 1 }
+                return out
+            }
+            if processed > 0, !startupLogged {
+                startupLogged = true
+                // Raw mic played while the models loaded (cold start): said as such, not as
+                // the Mac being too busy.
+                let early = io.pointee.startup_frames
+                if early > 0 {
+                    Diag.note(String(format: "models loading: the first %.1f s passed unfiltered (raw mic) until filtering started",
+                                     Double(early) / Double(Self.rate)))
+                }
             }
 
             let gate = stage?.gate
@@ -619,20 +751,10 @@ final class Processor {
             stats.firstAudioMs = firstAudioMs
             stats.gateOpenFraction = gOut > 0 ? Double(gOpen) / Double(gOut) : nil
             stats.voiceMatch = opts.enabled && opts.onlyMyVoice ? gate?.liveMatch : nil
+            stats.backlogSkips = pump.skips
+            stats.startupUnfilteredFrames = io.pointee.startup_frames
             lock.unlock()
         }
-    }
-
-    private func applyPacing(chunkMs: Int) {
-        let chunk = UInt32(chunkMs * Self.rate / 1000)
-        let tenMs = UInt32(Self.rate / 100)
-        // Fork: 40 ms more cushion than upstream (prime and target), so a short
-        // CPU spike on a busy Mac doesn't empty the virtual mic. Dictation
-        // doesn't notice the extra delay.
-        let cushion = tenMs * 5
-        io.pointee.prime_samples = chunk + cushion
-        io.pointee.target_samples = chunk * 2 + cushion
-        io.pointee.max_samples = chunk * 2 + cushion + tenMs * 11
     }
 
     private func feedCapture(_ samples: [Float]) {

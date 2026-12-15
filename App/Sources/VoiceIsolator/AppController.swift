@@ -54,6 +54,9 @@ final class AppController: ObservableObject {
     private var logTicks = 0
     private var lastLoggedUnderruns: UInt32 = 0
     private var lastLoggedOverflows: UInt32 = 0
+    private var lastUnfilteredFrames: UInt64 = 0
+    /// Rate-limited log lines for audio passed unfiltered because processing was late.
+    private var unfilteredNotes = UnfilteredNotes()
     /// Loaded models are dropped after this long unused (Caleb, 10 Dec 2026).
     static let modelIdleTimeout: TimeInterval = 60 * 60
     private var modelIdleWork: DispatchWorkItem?
@@ -335,6 +338,7 @@ final class AppController: ObservableObject {
                                options: currentOptions, voiceSample: voiceSample,
                                collectsDictation: demand.collectsDictation)
             sessionHadListener = demand.appListening
+            lastLoggedUsers = .none // log the listener count afresh at each session start
             setIfChanged(\.isPreviewing, demand.previewOnly)
             startMeters()
             errorText = models == nil ? "AI models are missing from the app bundle." : nil
@@ -357,7 +361,7 @@ final class AppController: ObservableObject {
             let peak = sessionMaxPeak > 0 ? String(format: "%.1f dBFS", 20 * log10(sessionMaxPeak)) : "silent"
             let clip = sessionClipTicks > 0 ? "yes (\(String(format: "%.1f", Double(sessionClipTicks) / MicMeter.ticksPerSecond)) s)" : "no"
             let kind = sessionHadListener ? "" : ", preview only: no app listened, audio not kept for the replay report"
-            Diag.note("session ended (\(reason)\(kind)): \(String(format: "%.1f", seconds)) s on \(activeInputName), first audio after \(s.firstAudioMs.map { "\($0) ms" } ?? "never"), load avg \(avg)% worst \(Int(s.maxChunkLoad * 100))%, slow chunks \(s.slowChunks), dropouts \(pipeline.underruns), overflows \(pipeline.overflows), only my voice \(mode)\(gate), mic peak \(peak), clipped \(clip)")
+            Diag.note("session ended (\(reason)\(kind)): \(String(format: "%.1f", seconds)) s on \(activeInputName), first audio after \(s.firstAudioMs.map { "\($0) ms" } ?? "never"), load avg \(avg)% worst \(Int(s.maxChunkLoad * 100))%, slow chunks \(s.slowChunks), dropouts \(pipeline.underruns), \(UnfilteredNotes.summary(frames: pipeline.unfilteredFrames))\(UnfilteredNotes.extras(startupFrames: s.startupUnfilteredFrames, skips: s.backlogSkips)), overflows \(pipeline.overflows), only my voice \(mode)\(gate), mic peak \(peak), clipped \(clip)")
         }
         sessionMaxPeak = 0
         sessionClipTicks = 0
@@ -401,6 +405,8 @@ final class AppController: ObservableObject {
         logTicks = 0
         lastLoggedUnderruns = 0
         lastLoggedOverflows = 0
+        lastUnfilteredFrames = 0
+        unfilteredNotes = UnfilteredNotes()
     }
 
     // MARK: - Replay report: collecting audio
@@ -449,11 +455,17 @@ final class AppController: ObservableObject {
         }
     }
 
+    private var lastLoggedUsers: Int?? = .none
+
     private func usageChanged(logListeners: Bool = true) {
         let demand = micDemand()
         if logListeners {
             let users = AudioDevices.virtualMic().flatMap { AudioDevices.virtualMicUsers($0.id) }
-            Diag.note("apps listening to the virtual mic: \(users.map(String.init) ?? "unknown")")
+            // Logged on change only: macOS's per-app input flags now also trigger this check.
+            if users != lastLoggedUsers {
+                lastLoggedUsers = users
+                Diag.note("apps listening to the virtual mic: \(users.map(String.init) ?? "unknown")")
+            }
         }
         if demand.micNeeded && !pipeline.isRunning {
             restart()
@@ -520,10 +532,17 @@ final class AppController: ObservableObject {
         }
         if let stats {
             setIfChanged(\.cpuLoad, (stats.load * 100).rounded() / 100)
-            // Input ring overflowing or load above real time means audio is being dropped.
+            // Input ring overflowing or load above real time means audio is being dropped;
+            // the raw mic standing in means it passes unfiltered.
             let overflows = pipeline.overflows
-            let behind = stats.load > 1.0 || overflows != lastOverflows
+            let unfiltered = pipeline.unfilteredFrames
+            let behind = stats.load > 1.0 || overflows != lastOverflows || unfiltered != lastUnfilteredFrames
             lastOverflows = overflows
+            lastUnfilteredFrames = unfiltered
+            if let line = unfilteredNotes.line(frames: unfiltered, events: pipeline.unfilteredStretches,
+                                               now: ProcessInfo.processInfo.systemUptime) {
+                Diag.note(line)
+            }
             behindTicks = behind ? min(behindTicks + 1, 30) : max(behindTicks - 1, 0)
             logTicks += 1
             if logTicks >= 75 { // about every 5 s while audio runs
@@ -561,8 +580,11 @@ final class AppController: ObservableObject {
             } else if stats.voiceFilterDown && hasVoiceSample {
                 warning = "\"Only my voice\" is on but not filtering yet. Other voices are NOT being removed."
             } else if behindTicks >= 8 {
-                warning = "Processing can't keep up, so audio is dropping out. "
-                    + "Try Latency: Lowest CPU in Settings, or close heavy apps."
+                warning = pipeline.failsOpen
+                    ? "Your Mac is too busy to filter every moment, so some audio passes unfiltered (other voices may get through). "
+                        + "Close heavy apps, or try Latency: Lowest CPU in Settings."
+                    : "Processing can't keep up, so audio is dropping out. "
+                        + "Try Latency: Lowest CPU in Settings, or close heavy apps."
             }
         }
         if warning != warningText { warningText = warning }
@@ -929,7 +951,8 @@ final class AppController: ObservableObject {
             "- Warning: \(warningText ?? "none")",
         ]
         if let stats {
-            lines.append("- Load \(Int(stats.load * 100))% of real time, dropouts \(pipeline.underruns), overflows \(pipeline.overflows)")
+            lines.append("- Load \(Int(stats.load * 100))% of real time, dropouts \(pipeline.underruns), \(UnfilteredNotes.summary(frames: pipeline.unfilteredFrames)), overflows \(pipeline.overflows)")
+            if let policy = stats.threadPolicy { lines.append("- Processing thread: \(policy)") }
         }
         lines.append("- Threads by priority: \(ModelCache.describeThreads())")
         lines += ["", fullLog ? "## Full log" : "## Log (last 400 lines)", "", "```text",

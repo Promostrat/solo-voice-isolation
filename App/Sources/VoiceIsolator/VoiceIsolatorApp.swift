@@ -25,6 +25,9 @@ struct VoiceIsolatorApp: App {
                 .background(WindowVisibilityReader { [controller] visible in
                     controller.previewWindow(.panel, visible: visible)
                 })
+                // Keeps the panel's window as tall as its content (no strips above and
+                // below) and logs the window once at first show (1.3.2).
+                .background(PanelWindowProbe())
         } label: {
             MenuBarIcon(state: menuBar.state)
         }
@@ -230,6 +233,11 @@ struct MenuView: View {
         } else if let error = c.errorText {
             Label(error, systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red).font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if !c.isEnabled {
+            // Off is a bypass (Caleb, 15 Dec 2026): say so, in blue, only in this state.
+            Label("Off: \(c.activeInputName) passes through unchanged", systemImage: "arrow.right.circle.fill")
+                .foregroundStyle(.blue).font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
         } else if let warning = c.warningText {
             Label(warning, systemImage: "exclamationmark.triangle.fill")

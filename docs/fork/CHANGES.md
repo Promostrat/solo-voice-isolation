@@ -4,6 +4,71 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream; every change below is in the app or the scripts.
 
+## 1.3.2 (15 Dec 2026): "Only my voice" holds up on a busy Mac
+
+Caleb's request: Raycast reads the virtual mic live, so processing that is late is lost words.
+
+- **Cause of the steady "dropouts +1" in the log** (every 5 to 40 s at ~25% load, Speaker gate,
+  80 ms): the counter is the output side (the virtual mic ran dry). Every ~250 ms of speech the
+  Speaker gate computes a voice match, which makes that chunk take 60 to 110 ms (the log's
+  "worst 125%", "slow chunks"); the cushion beyond one chunk was 50 ms. Pass-through sessions
+  (68 min) had none, so it isn't clock drift. Reproduced headless: 3 dropouts a minute idle.
+- **Fail open, never silent:** a new feeder thread puts the raw mic on the output timeline next
+  to the processed audio, lined up with the gate's 300 ms look-ahead. When the processing is
+  late for a stretch, the virtual mic plays the raw mic there instead of silence, with 5 ms
+  fades both ways (from the gate's current level, so a shut gate doesn't click), and goes back
+  to filtered audio as soon as it catches up. A colleague may be heard in those moments (Caleb
+  accepted this; his words are never lost). Counted and logged: a line at most every 30 s
+  ("processing fell behind: 0.4 s passed unfiltered (raw mic) in 1 stretch") and
+  "unfiltered under load X.X s" in each "session ended" line; the busy warning in the panel says
+  audio may pass unfiltered. The processing thread takes at most the chunks queued when a pass
+  starts, so settings, stats, the skip and stop() never wait on a backlog; a backlog over 1 s
+  is skipped (the raw mic covers it), and after the queue overflows the thread re-reads where
+  its next sample sits from the feeder (`ChunkPump`, `vi_io_model_resync`). Raw mic played
+  while the models load at the start of a session is logged as "models loading: the first
+  X s passed unfiltered", not as the Mac being busy. Switching from a gate to Off keeps the
+  gate's 300 ms lead for the rest of the session, so the audio that was in the gate's delay
+  line plays from the raw mic instead of being lost.
+  Covers Off, Level gate and Speaker gate with the noise filter off (the defaults). The voice
+  filter modes and the noise filter return chunks of varying length, so they keep 1.3.1's
+  behaviour (a late chunk is a dropout). Tests: `Tests/output_timeline_test.c` (437 Hz tone, so a
+  misplaced raw stretch shows; gate shut through a stall; output gain; cold start; skipped
+  gaps), `Tests/chunk_pump_test.swift` (bounded pass, stop, skip, overflow position, gate
+  warm-up, gate to Off), `Tests/fail_open_test.swift`. A mutation check (17 deliberate bugs,
+  each one the tests must catch) catches all 17.
+- **Cushion:** for those modes the virtual mic now plays one chunk plus 120 ms behind the mic
+  (was one chunk plus 50 ms, measured in chunk steps), so a voice-match chunk arrives in time.
+  At 80 ms that is about 70 ms more delay. While the gate is shut the reader also absorbs a
+  slow mic clock in the silence.
+- **Real-time scheduling:** the processing thread runs with a Mach time-constraint policy sized
+  to the chunk (period = constraint = chunk, computation 50 ms, the kernel's cap) while the gates
+  or pass-through run; the feeder runs real-time at 10 ms. Read back from the kernel and logged
+  at start and again after 100 chunks ("real-time (period 80.0 ms, ...), priority 97"; if the
+  kernel has demoted the thread, which it does after ~1 s of running without a break, the line
+  says "real-time requested but DEMOTED"). The gate
+  models run on that thread alone (one ONNX thread each, no worker pool: the bench counts no
+  extra threads). Not on VoxLock or DPDFNet (heavy, and VoxLock's four ONNX workers can't
+  inherit it); those keep user-interactive priority. Model loads run with the policy lifted.
+  Not joined to the device's audio workgroup: the processing runs per chunk, not in step with
+  the device's I/O cycle, which is what a workgroup is for.
+- **Measured** (headless bench, real Processor and output logic, Speaker gate, 80 ms, after the
+  review fixes): idle 3 dropouts/min before, 0 after; 8 busy loops 5 dropouts (337 ms silent)
+  before, 0 after; 16 user-interactive busy threads 5 (75 ms) before, 0 after; processing
+  thread stalled 400 ms three times: 5 dropouts (1.07 s silent) before, 0 after with 1.39 s
+  unfiltered; stalled 1.5 s three times: 4 dropouts (4.3 s silent) before, 0 after with 5.7 s
+  unfiltered (3 skips). Unfiltered was 0.0 s in every run without a forced stall.
+- **Panel strips** (Caleb's screenshot: white strips above and below the panel): the window
+  stayed taller than its content after the status line got shorter while the panel was open
+  (new in 1.3.1). The panel now fits its window to the content, top edge fixed, never below
+  the content's own ideal height, once per content height and at most 3 times each time the
+  panel shows, so a fit can't feed itself (`PanelFit`, `Tests/panel_fit_test.swift`), and logs its window and view hierarchy once at the
+  first show after launch. **Unverified** until the panel is opened on his Mac; the log's
+  "panel dump" and "panel:" lines say what the window was and whether the fit held.
+- **Off says so** (Caleb's request): with the switch off, the panel's status line reads, in
+  blue, "Off: <mic> passes through unchanged".
+- Mic now wakes reliably when Raycast starts listening, even if the driver's listener count
+  was stuck (previously Raycast could get silence until the panel was opened).
+
 ## 1.3.1 (15 Dec 2026): mic on while the panel or Settings shows
 
 - **The mic opens while the menu bar panel or the Settings window is showing** (Caleb's request), so
