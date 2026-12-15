@@ -1,28 +1,26 @@
 # Mac Voice Isolator (Promostrat fork): handover
 
-Last audited: v1.3.0 · 2026-12-10 · adoption session (Claude Opus 5.5, MacBook Pro)
+Last audited: v1.3.2 · 2026-12-15 · office testing session (Claude Opus 5.5, MacBook Pro)
 
 ## Start here
 - **What this is:** Caleb's fork of `ilirhushi/mac-voice-isolator`, a menu bar app plus CoreAudio virtual mic that
   removes other voices (VoxLock, trained on your voice) and noise (DPDFNet) locally. Purpose here: clean input for
   Raycast Dictation in a shared office, so colleagues aren't transcribed during his pauses.
-- **State right now:** v1.2.0 installed on the MacBook Pro: replay report and voice gates; "Only my voice" now defaults
-  to the Speaker gate (0 colleague words leaked on the synthetic replay, ~20% of a core while talking, ~0.3% idle).
-  Caleb trained his voice on the Hollyland (level −44 dBFS, low but valid).
-- **First replay report (10 Dec, on his Desktop, "Mac Voice Isolator replay report 2026-12-10 1730"):** the audio was
-  office background from the stuck-listener session, a mix of Caleb and two colleagues who also dictate a lot (Caleb's
-  words). Key finding: the voice match can't tell them apart. One continuous sentence was split across "you" and
-  "others"; similarities were 0.19 to 0.58 around a 0.45 threshold. So the report's labels, leaked-word counts and
-  "best setting" advice are unreliable. Speaker gate output kept fragments of that speech and dropped others. Level
-  gate passed almost everything (all stretches −41 to −48 dBFS, near his trained −45, so level can't separate them
-  either). Input level is low (peaks −28 dBFS).
-- **1.3.0 installed (10 Dec, evening):** mic hidden while the app is closed (verified live), clip meter, 30 s training
-  with a quality score and personal threshold, live voice-match readout, honest report. Caleb confirmed the T3 Code
-  sentence in the first report was his.
-- **The next step (next week):** Caleb turns the Hollyland gain up (watch the Clipped flag) and retrains (30 s); checks
-  the training score in Settings; watches the live readout while colleagues talk; then a fresh replay report. Ideally a
-  recording where he marks which parts are his, to judge the voice match against the truth.
-- **Waiting on Caleb:** next week's session; listening to `raw-audio.wav` to say which parts are his, if he wants to.
+- **State right now (15 Dec):** v1.3.2 installed on the MacBook Pro and in daily dictation use with Raycast. Caleb
+  set the Hollyland to gain 5, mono, NC off and retrained (speech now −25 dBFS, was −45; recognises him "fair",
+  median 0.67, threshold 0.43). His verdict: "a huge boost"; leaks only when a colleague talks loudly right next to him.
+- **Colleague test (15 Dec, results in this session's scratchpad, recordings to be deleted):** at desk distance the
+  current voice check already rejects colleagues (1 of 276 windows over threshold; colleagues reach his mic ~10 dB
+  quieter). A colleague cohort ("more like you than them") helped only a little, so not built. What still leaks is
+  the first ~0.5 s of each burst, passed on level alone.
+- **The next step:** ask Caleb (1) whether to build **F18 handling** as 1.4.0: the app intercepts F18 while running
+  (event tap; needs Accessibility), passes it straight through to start Raycast dictation, and on stop holds it until
+  all audio up to the press has reached Raycast (cap ~2 s), fixing lost dictation tails; when the app isn't running F18
+  goes straight to Raycast; confirm Raycast's shortcut is plain F18. (2) whether to make the **first 0.5 s stricter by
+  level** (test it offline on the colleague recordings first), and (3) whether to record a colleague talking loudly
+  right beside him (the case that actually leaks).
+- **Waiting on Caleb:** open the panel once on 1.3.2 and say whether the top/bottom bands are gone (the log's one-off
+  "panel dump" line describes the window if not); report the time of any silent dictation.
 
 ## The brief (current)
 - Goal: adopt the app as a locally managed fork and validate "Only my voice" for Raycast dictation. Adoption and
@@ -52,6 +50,10 @@ Last audited: v1.3.0 · 2026-12-10 · adoption session (Claude Opus 5.5, MacBook
 
 ## Roadmap
 ### Built
+- Load resilience: output cushion one chunk + 120 ms (ends the steady output dropouts), real-time processing and
+  feeder threads, raw mic stands in when processing is late (logged), bounded catch-up; reliable mic wake when Raycast
+  starts (virtual mic running flag + 0.5 s backstop); panel fits content; blue bypass line when off (v1.3.2)
+- Mic opens while the panel or Settings shows; preview audio never kept for the replay report (v1.3.1)
 - Mic hidden while app closed (driver heartbeat), clip meter, 30 s training + quality score + personal threshold,
   live readout, report separability warning, report keeps mid-run dictation (v1.3.0)
 - Replay report, voice gates (level, speaker, speaker + voice filter), Speaker gate default, phantom-listener fix,
@@ -65,9 +67,10 @@ Last audited: v1.3.0 · 2026-12-10 · adoption session (Claude Opus 5.5, MacBook
 ### Blocked
 - Real-voice validation — needs Caleb's enrolment and office use — since 2026-12-10
 ### Still to build
-1. **Next:** a labelled test recording ("Check my setup", docs/ideas.md) if the readout and report stay ambiguous.
+1. **Next:** F18 handling (see Start here), then the stricter first 0.5 s, then a labelled test recording ("Check my setup", docs/ideas.md) if the readout and report stay ambiguous.
 2. Reconsider the default mode: the Speaker gate is unproven on his real voice (first report: voice match unreliable).
-3. At the log review: remove the worker-thread raise (it can't reach ONNX Runtime's workers) or replace it.
+3. At the log review: remove the worker-thread raise for the voice-filter path (the gates now run single-threaded on a
+   real-time thread, so it only matters there).
 4. Refactor the processing core around the mode his replay report picks (see docs/ideas.md).
 5. Mac mini install (same steps; needs its own password step).
 ### Later / ideas parked
@@ -97,6 +100,16 @@ Last audited: v1.3.0 · 2026-12-10 · adoption session (Claude Opus 5.5, MacBook
 Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, `.downloads/`. Build output: `build/`.
 
 ## Known issues and gotchas
+- 1.3.2's panel-bands fix is unverified on screen; builders must never open on-screen windows or menu bar items to
+  check UI (a test harness put a test-tube icon in Caleb's menu bar on 15 Dec). Off-screen renders only; look at the
+  real panel only via Caleb or a screenshot he takes.
+- The driver's listener count can stick at 1 after a dictation; macOS's per-app notifications also failed once. The app
+  relies on macOS's list of reading apps, triggered by the virtual mic's running flag and a 0.5 s backstop (1.3.2).
+- Under sustained overload (67–100% of a core) the kernel can demote the real-time processing thread; the log says
+  "DEMOTED" and the raw mic covers audio meanwhile.
+- With the gate's 300 ms look-ahead plus 80 ms chunks and the cushion, audio reaches Raycast ~0.5 s behind his voice;
+  stopping Raycast straight after the last word loses that tail (F18 handling would fix it).
+- Five lines in the live diagnostics log at 15 Dec 11:00:21–11:00:30 came from a builder's bench, not the app.
 - Neural Engine/CoreML route tested 10 Dec: VoxLock runs ~6x slower and outputs NaN; not viable without re-exporting
   the model (days, high risk).
 - Driver and app must be installed together: the new driver shows no mic until the app pings it.
@@ -106,8 +119,6 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 - A full replay report on one thread takes minutes (16 min on a heavily loaded Mac with the old config set).
 - VoxLock is CPU heavy: ~62% of real time at 40 ms on an M1 Pro (4 threads). On a very busy Mac it can still fall
   behind; the app then shows "Processing can't keep up".
-- The worker-thread priority raise (`vi_threads_boost_new`) can't reach ONNX Runtime's workers: thread snapshot shows only
-  the main thread as a plain thread. Harmless; to be removed at the log review.
 - Diagnostics buttons in Settings compile and the log file is verified; the buttons themselves weren't clicked in testing.
 - Mic opens only when an app uses the virtual mic, so the first ~0.3 s after Raycast starts listening isn't captured.
 - Suppression depends on voice similarity: a synthetic voice like "me" leaked through in the offline test.
@@ -115,6 +126,9 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 - If Voice Isolator Microphone becomes the system default input, pick the Hollyland explicitly in the app.
 
 ## Recent sessions
+- 2026-12-15 (office, v1.3.1 → 1.3.2): gain and retraining; colleague cohort test (not worth building); mic wakes with
+  the panel (1.3.1); load resilience with two adversarial reviews (1 Critical fixed); silent-dictation bug found by a
+  reader log and fixed in two steps; 1.3.2 installed and checked live (wake in 0.15 s, 0 dropouts).
 - 2026-12-10 (late, v1.3.0): two builders + adversarial review (no Critical; fix round done); installed and tested live.
 - 2026-12-10 (evening): first real replay report (747 s on a very busy Mac); voice match unreliable on office audio;
   Caleb asked for the virtual mic to disappear when the app isn't running. Paused until next week.
@@ -126,4 +140,6 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
   and end-to-end tests with synthetic voices. Left: Caleb's enrolment and Raycast test, replay bench, Mac mini.
 
 ## Open questions
+- For Caleb: build F18 handling (1.4.0)? Raycast shortcut plain F18? Stricter first 0.5 s by level? Record a colleague
+  talking loudly beside him? (Suggested: yes, confirm, test offline first, yes.)
 - For Caleb: keep the mic open while the app runs (no start clipping, orange mic dot always on)? Default: no, as upstream.

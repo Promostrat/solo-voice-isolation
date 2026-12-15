@@ -66,8 +66,11 @@ Caleb's request: Raycast reads the virtual mic live, so processing that is late 
   "panel dump" and "panel:" lines say what the window was and whether the fit held.
 - **Off says so** (Caleb's request): with the switch off, the panel's status line reads, in
   blue, "Off: <mic> passes through unchanged".
-- Mic now wakes reliably when Raycast starts listening, even if the driver's listener count
-  was stuck (previously Raycast could get silence until the panel was opened).
+- **Mic wakes reliably when Raycast starts listening** (Caleb saw silent dictations until he opened
+  the panel). The driver's listener count can stick at 1, and on his Mac macOS's per-app
+  notifications didn't arrive either (12:30:44, caught with a reader log). The app now also
+  watches the virtual mic's "running somewhere" flag, checks it twice a second as a backstop,
+  and re-checks every 2 s while it's on; macOS's list of reading apps still makes the decision.
 
 ## 1.3.1 (15 Dec 2026): mic on while the panel or Settings shows
 
