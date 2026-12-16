@@ -190,21 +190,29 @@ extension AudioDevices {
     /// Number of call apps listening to the virtual mic, or nil when the
     /// installed driver is too old to report it.
     static func virtualMicUsers(_ device: AudioDeviceID) -> Int? {
-        guard let driverCount = driverListenerCount(device) else { return nil }
+        virtualMicReaders(device).count
+    }
+
+    /// The number of apps listening (as `virtualMicUsers`) and, when macOS can say, which
+    /// processes they are (1.6.1: the green status names them). `pids` is nil when only the
+    /// driver's count is known.
+    static func virtualMicReaders(_ device: AudioDeviceID) -> (count: Int?, pids: [pid_t]?) {
+        guard let driverCount = driverListenerCount(device) else { return (nil, nil) }
         // Fork: the driver's count can go stale (a client that started I/O but was
         // never seen to stop left a phantom listener, which kept processing running
         // for hours). macOS 14+ can say which processes really read the device, so
         // trust that and log any disagreement. The driver's change notification
         // still tells us when to re-check.
-        if #available(macOS 14.0, *), let real = processesReading(device) {
+        if #available(macOS 14.0, *), let pids = processesReading(device) {
+            let real = pids.count
             if real != driverCount, disagreementLogged != "\(driverCount)/\(real)" {
                 disagreementLogged = "\(driverCount)/\(real)"
                 Diag.note("virtual mic: driver reports \(driverCount) listener(s), macOS reports \(real); using macOS")
             }
             if real == driverCount { disagreementLogged = nil }
-            return real
+            return (real, pids)
         }
-        return driverCount
+        return (driverCount, nil)
     }
 
     /// The driver's own count of apps running I/O on the virtual mic (one property read, any
@@ -223,10 +231,10 @@ extension AudioDevices {
         return number?.intValue ?? 0
     }
 
-    /// Number of other processes currently reading `device`'s input, or nil if
+    /// The other processes currently reading `device`'s input (their pids), or nil if
     /// macOS can't say.
     @available(macOS 14.0, *)
-    static func processesReading(_ device: AudioDeviceID) -> Int? {
+    static func processesReading(_ device: AudioDeviceID) -> [pid_t]? {
         func objects(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector,
                      _ scope: AudioObjectPropertyScope) -> [AudioObjectID]? {
             var a = AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: kAudioObjectPropertyElementMain)
@@ -248,7 +256,7 @@ extension AudioDevices {
                                       kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal)
         else { return nil }
         let me = getpid()
-        var count = 0
+        var readers: [pid_t] = []
         for p in processes where u32(p, kAudioProcessPropertyIsRunningInput) != 0 {
             var a = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyPID, mScope: kAudioObjectPropertyScopeGlobal,
                                                mElement: kAudioObjectPropertyElementMain)
@@ -257,10 +265,10 @@ extension AudioDevices {
             AudioObjectGetPropertyData(p, &a, 0, nil, &size, &pid)
             if pid == me { continue }
             if objects(p, kAudioProcessPropertyDevices, kAudioObjectPropertyScopeInput)?.contains(device) == true {
-                count += 1
+                readers.append(pid)
             }
         }
-        return count
+        return readers
     }
 }
 

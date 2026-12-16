@@ -43,6 +43,11 @@ check "! grep -qF 'Toggle(\"Only my voice\"' '$A'" "Only my voice must not have 
 check "grep -qF 'SoloText.onlyMyVoicePill(' '$A'" "the Only my voice row uses SoloText.onlyMyVoicePill"
 check "grep -qF 'SoloText.chosenMic(' '$A'" "the mic pill uses SoloText.chosenMic"
 check "grep -qF 'SoloText.micHint' '$A' && grep -qF 'SoloText.replayPrivacy' '$A'" "mic hint and replay privacy line shown from SoloText"
+# Status wording (owner's choice, 16 Dec 2026, 1.6.1): from the tested texts, the old lines gone.
+check "grep -qF 'SoloText.readyStatus(' '$A' && grep -qF 'SoloText.readyCaption' '$A' && grep -qF 'SoloText.listeningStatus(' '$A'" \
+  "the grey and green status lines come from SoloText"
+check "! grep -qF 'Mic on to show levels' '$A' && ! grep -qF '\"Listening · ' '$A'" "the old status wording is gone"
+check "grep -qF 'ListeningApps.status(' '$V/AppController.swift'" "the green status names come from ListeningApps"
 check "! grep -qF 'onlyMyVoiceInfoSample' '$R'" "the info popover render uses the real text, not a copy"
 
 # 3. The renders themselves.
@@ -52,7 +57,7 @@ if [[ $fail -eq 0 ]]; then
   mkdir -p "$OUT"
   "$BIN" --render-ui "$OUT" --icon "$ROOT/docs/design/solo-icon-1C-draft.png" --version "$(tr -d '[:space:]' < "$ROOT/VERSION")"
   for n in panel-listening panel-problem panel-busy panel-off panel-idle panel-only-my-voice-off panel-untrained-off \
-           panel-long-name panel-unplugged settings settings-problem enrollment info-popover; do
+           panel-long-name panel-unplugged panel-ready panel-two-apps settings settings-problem enrollment info-popover; do
     for m in light dark; do
       f="$OUT/$n-$m.png"
       check "[[ -s '$f' ]]" "missing render $f"

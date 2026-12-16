@@ -134,6 +134,8 @@ final class AppController: ObservableObject {
     @Published private(set) var isIdle = false
     /// The mic is open only so the panel or Settings can show levels (no app listens).
     @Published private(set) var isPreviewing = false
+    /// Who reads Solo's mic, for the green status: "Raycast listening" (ListeningApps, 1.6.1).
+    @Published private(set) var listeningText = "Listening"
 
     // Enrollment.
     @Published private(set) var isRecording = false
@@ -537,15 +539,47 @@ final class AppController: ObservableObject {
     /// the listener count can't report listeners, so then the mic stays open as before.
     private func micDemand(virtualMic: AudioDeviceID? = nil) -> MicDemand {
         let id = virtualMic ?? AudioDevices.virtualMic()?.id
+        let readers = id.map { AudioDevices.virtualMicReaders($0) }
+        updateListeningApps(readers?.pids)
         return MicDemand(
             appListening: MicDemand.appListening(virtualMicPresent: id != nil,
-                                                 users: id.flatMap { AudioDevices.virtualMicUsers($0) }),
+                                                 users: readers.flatMap { $0.count }),
             enrollmentWindowOpen: enrollmentWindowOpen,
             previewOpen: previewHold.isOn,
             prewarm: prewarmOn)
     }
 
     private func micNeeded() -> Bool { micDemand().micNeeded }
+
+    /// The reading processes the green status was last named from (nil: macOS couldn't say).
+    private var listeningPIDs: [pid_t]?? = .none
+
+    /// Names the apps reading the virtual mic for the green status (1.6.1), from macOS's list of
+    /// reading processes. Main thread; names are looked up only when that list changes.
+    private func updateListeningApps(_ pids: [pid_t]?) {
+        let sorted = pids?.sorted()
+        if case let .some(last) = listeningPIDs, last == sorted { return }
+        listeningPIDs = .some(sorted)
+        setIfChanged(\.listeningText, ListeningApps.status(pids: sorted, name: Self.listeningAppName))
+    }
+
+    /// A reading process's app name, or nil for Solo itself and for processes that aren't user
+    /// apps (daemons and system helpers have no NSRunningApplication). A background helper
+    /// inside another app's bundle (Contents/...) is named after that app.
+    static func listeningAppName(_ pid: pid_t) -> String? {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+        let own = Bundle.main.bundleURL.standardizedFileURL.path
+        if app.bundleIdentifier != nil, app.bundleIdentifier == Bundle.main.bundleIdentifier { return nil }
+        guard app.activationPolicy == .prohibited else { return app.localizedName }
+        guard let path = app.bundleURL?.standardizedFileURL.path else { return nil }
+        // The outermost .app the helper sits in, if it isn't the helper itself.
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard let i = parts.firstIndex(where: { $0.hasSuffix(".app") }) else { return nil }
+        let outer = parts[...i].joined(separator: "/")
+        guard outer != path, outer != own, !outer.hasPrefix(own + "/") else { return nil }
+        let display = FileManager.default.displayName(atPath: outer)
+        return display.hasSuffix(".app") ? String(display.dropLast(4)) : display
+    }
 
     private func watchUsage(of device: AudioDeviceID) {
         guard usageWatcherDevice != device else { return }

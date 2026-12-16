@@ -20,6 +20,7 @@ enum MicDemandTest {
         listenerCount()
         rawBlockRule()
         previewHold()
+        listeningApps()
         if failures > 0 {
             print("mic_demand_test: \(failures) failure(s)")
             exit(1)
@@ -110,5 +111,25 @@ enum MicDemandTest {
             check(h.closeIfStillHidden(), "cycle \(i) closes")
         }
         check(!h.isOn && h.showing.isEmpty, "off after many cycles")
+    }
+
+    /// 1.6.1 (owner's choice, 16 Dec): the green status names the app(s) reading Solo's mic, from
+    /// macOS's list of reading processes. Synthetic pids and names.
+    static func listeningApps() {
+        let names: [Int32: String] = [101: "Raycast", 202: "Zoom", 303: "Discord", 404: "Raycast"]
+        let lookup: (Int32) -> String? = { names[$0] }
+        check(ListeningApps.status(pids: [101], name: lookup) == "Raycast listening", "one app")
+        check(ListeningApps.status(pids: [202, 101], name: lookup) == "Raycast and Zoom listening",
+              "two apps, in name order: \(ListeningApps.status(pids: [202, 101], name: lookup))")
+        check(ListeningApps.status(pids: [101, 202, 303], name: lookup) == "3 apps listening", "three apps")
+        // Two processes of one app (a helper) are one app.
+        check(ListeningApps.status(pids: [101, 404], name: lookup) == "Raycast listening", "one app, two processes")
+        // Processes without an app name (system helpers, daemons) are left out; none known: plain.
+        check(ListeningApps.status(pids: [101, 999], name: lookup) == "Raycast listening", "an unnamed helper left out")
+        check(ListeningApps.status(pids: [999], name: lookup) == "Listening", "names unknown")
+        check(ListeningApps.status(pids: [], name: lookup) == "Listening", "nobody reads yet (F18 warm-up, training)")
+        check(ListeningApps.status(pids: nil, name: lookup) == "Listening", "macOS can't say (driver count only)")
+        // Empty names count as unknown.
+        check(ListeningApps.status(pids: [5], name: { _ in "" }) == "Listening", "empty name")
     }
 }

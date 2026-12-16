@@ -61,13 +61,21 @@ struct DictationKeySection: View {
 }
 
 /// The panel's small captions under the status line (1.4.1): what F18 does now, and an orange
-/// note while the raw mic stands in for late processing. Plain values, so it renders off-screen.
+/// note while the raw mic stands in for late processing; first, a grey note on the status itself
+/// when it has one ("Filtering for the meters; no app is using Solo", 1.6.1). Plain values, so it
+/// renders off-screen.
 struct PanelStatusCaptions: View {
+    var note: String? = nil
     let f18: String
     let busy: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            if let note {
+                Text(note)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if busy {
                 Text(BusyCaption.text)
                     .font(.caption).foregroundStyle(.orange)

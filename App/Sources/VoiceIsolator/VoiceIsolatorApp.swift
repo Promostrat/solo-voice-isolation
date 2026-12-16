@@ -121,7 +121,8 @@ struct MenuView<M: SoloModel>: View {
             VStack(alignment: .leading, spacing: 3) {
                 status
                 // F18 tail-saver and busy-Mac captions (Caleb, 15 Dec 2026, 1.4.1).
-                PanelStatusCaptions(f18: c.dictationKeyState.panelCaption(lastHold: c.lastF18Hold),
+                PanelStatusCaptions(note: showsDot && c.isPreviewing ? SoloText.readyCaption : nil,
+                                    f18: c.dictationKeyState.panelCaption(lastHold: c.lastF18Hold),
                                     busy: c.recentlyUnfiltered && c.warningText == nil)
                     .padding(.leading, captionInset)
             }
@@ -360,26 +361,30 @@ struct MenuView<M: SoloModel>: View {
                 .foregroundStyle(.red).font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
         } else if c.isPreviewing {
-            statusLine(dot: .secondary, "Mic on to show levels",
-                       info: "The mic is on only to show levels, and closes with this panel. "
-                           + "Not dictation: this audio isn't kept for the replay report.\n\n" + SoloText.micHint)
+            // Owner's wording, 16 Dec 2026 (1.6.1); the caption sits under it (PanelStatusCaptions).
+            statusLine(dot: .secondary, SoloText.readyStatus(mic: c.activeInputName), info: SoloText.readyInfo,
+                       truncation: .tail)
         } else if c.isIdle {
             statusLine(dot: Color.secondary.opacity(0.45), "Ready on \(c.activeInputName) · mic off",
                        info: "The mic turns on when an app uses \u{201C}\(SoloText.micName)\u{201D}.\n\n" + SoloText.micHint)
         } else {
-            statusLine(dot: SoloStyle.green, "Listening · \(c.activeInputName)", info: SoloText.micHint)
+            statusLine(dot: SoloStyle.green, SoloText.listeningStatus(apps: c.listeningText, mic: c.activeInputName),
+                       info: SoloText.listeningInfo, truncation: .tail)
         }
     }
 
     /// The calm states: a dot, one line, and an "i" for the rest.
-    private func statusLine(dot: Color, _ text: String, info: String?) -> some View {
+    /// `truncation`: .tail for lines that end with the mic's name, so a long name is what gets
+    /// cut ("Raycast and Zoom listening · Wireless mi…"), never who is listening.
+    private func statusLine(dot: Color, _ text: String, info: String?,
+                            truncation: Text.TruncationMode = .middle) -> some View {
         HStack(spacing: 0) {
             SoloDot(color: dot)
                 .frame(width: Self.dotInset, alignment: .leading)
             Text(text)
                 .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(truncation)
             if let info {
                 InfoButton(text: info, topic: "this status").padding(.leading, 4)
             }

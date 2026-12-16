@@ -43,6 +43,29 @@ struct MicDemand: Equatable {
     }
 }
 
+/// Who the green status names (1.6.1, owner's choice 16 Dec 2026): the apps reading Solo's
+/// virtual mic per macOS's list of reading processes ("Raycast listening"). Pure: the app looks
+/// the names up (NSRunningApplication, main thread, only when the list changes) and passes them in.
+enum ListeningApps {
+    /// "Raycast listening", "Raycast and Zoom listening", "3 apps listening", or "Listening" when
+    /// no name is known (macOS can't say, nobody reads yet, or only unnamed helpers read).
+    /// `name` returns nil for processes that aren't user apps (daemons, system helpers) and for
+    /// Solo itself; those are left out. Two processes of one app count once.
+    static func status(pids: [Int32]?, name: (Int32) -> String?) -> String {
+        var names = Set<String>()
+        for pid in pids ?? [] {
+            if let n = name(pid), !n.isEmpty { names.insert(n) }
+        }
+        let sorted = names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        switch sorted.count {
+        case 0: return "Listening"
+        case 1: return "\(sorted[0]) listening"
+        case 2: return "\(sorted[0]) and \(sorted[1]) listening"
+        default: return "\(sorted.count) apps listening"
+        }
+    }
+}
+
 /// Windows that want the mic open to show levels.
 enum PreviewSource: Hashable {
     case panel
