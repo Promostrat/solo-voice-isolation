@@ -18,6 +18,12 @@ couldn't name the listening app.
   mic stay open as before. Losing and regaining the driver's count are each logged once ("virtual
   mic: driver listener count unavailable; using macOS's list of reading apps"). Tests:
   `Tests/mic_demand_test.swift` (all four combinations).
+- **Zoom and Google Meet named:** from Caleb's live test the same day. The green status said
+  "zoom.us listening" for Zoom and plain "Listening" for Google Meet in Chrome (Chrome's audio
+  helper isn't a running app macOS can name). It now says "Zoom listening" (a friendly name by
+  Zoom's bundle id) and "Google Chrome listening" (a reader macOS can't name is named after the
+  outermost app its program sits in). Solo itself and system processes outside any app stay
+  unnamed. Tests: `Tests/mic_demand_test.swift`.
 
 ## 1.6.1 (16 Dec 2026): switch-overs aren't "Mac busy", who is listening, app-only install
 

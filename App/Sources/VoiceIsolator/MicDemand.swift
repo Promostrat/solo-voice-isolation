@@ -83,6 +83,33 @@ enum ListeningApps {
     }
 }
 
+/// The green status's name for a reading process (1.6.2, Caleb's live test 16 Dec 2026: Zoom
+/// showed as "zoom.us", and Google Meet in Chrome as plain "Listening" because the reader is a
+/// Chrome helper macOS gives no running app for). Pure: the app passes the executable path
+/// (proc_pidpath) and a bundle-id lookup in.
+enum ReaderAppName {
+    /// Names people know an app by, where its own name differs, by bundle identifier.
+    static let friendlyNames: [String: String] = ["us.zoom.xos": "Zoom"]
+
+    static func friendlyName(bundleID: String?) -> String? {
+        bundleID.flatMap { friendlyNames[$0] }
+    }
+
+    /// The outermost .app in `executablePath`, by its friendly name or its file name without
+    /// ".app"; nil for a path with no .app (system daemons, WebKit's GPU process) and for Solo's
+    /// own bundle or anything inside it. `bundleID` maps the outer .app's path to its bundle id.
+    static func name(executablePath: String, ownBundlePath: String,
+                     bundleID: (String) -> String?) -> String? {
+        let parts = executablePath.split(separator: "/", omittingEmptySubsequences: false)
+        guard let i = parts.firstIndex(where: { $0.hasSuffix(".app") }) else { return nil }
+        let outer = parts[...i].joined(separator: "/")
+        guard outer != ownBundlePath, !outer.hasPrefix(ownBundlePath + "/") else { return nil }
+        if let friendly = friendlyName(bundleID: bundleID(outer)) { return friendly }
+        let file = parts[i].dropLast(4)
+        return file.isEmpty ? nil : String(file)
+    }
+}
+
 /// When the green status looks the reading apps' names up (review m5): once per list of reading
 /// processes, except that a list with a process macOS can't name yet (an app still launching)
 /// isn't kept: it is looked up again on the next check, `maxRetries` times at most (a daemon or

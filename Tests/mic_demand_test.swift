@@ -22,6 +22,7 @@ enum MicDemandTest {
         previewHold()
         listeningApps()
         readerSource()
+        readerAppNames()
         if failures > 0 {
             print("mic_demand_test: \(failures) failure(s)")
             exit(1)
@@ -158,6 +159,35 @@ enum MicDemandTest {
               "neither can say: unknown (\(neither))")
         check(MicDemand.appListening(virtualMicPresent: true, users: neither.count),
               "neither can say: mic stays open (fail-safe)")
+    }
+
+    /// 1.6.2 (Caleb's live test, 16 Dec 2026): Zoom showed as "zoom.us" and Google Meet in Chrome
+    /// (read by a Chrome helper macOS gives no running app for) as plain "Listening".
+    static func readerAppNames() {
+        let own = "/Applications/Solo.app"
+        let ids = ["/Applications/zoom.us.app": "us.zoom.xos",
+                   "/Applications/Google Chrome.app": "com.google.Chrome"]
+        let bundleID: (String) -> String? = { ids[$0] }
+        func name(_ path: String) -> String? {
+            ReaderAppName.name(executablePath: path, ownBundlePath: own, bundleID: bundleID)
+        }
+        let zoom = name("/Applications/zoom.us.app/Contents/MacOS/zoom.us")
+        check(zoom == "Zoom", "Zoom by its bundle id, not \"zoom.us\" (\(String(describing: zoom)))")
+        let chrome = name("/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.59/Helpers/Google Chrome Helper (Aperitif).app/Contents/MacOS/Google Chrome Helper (Aperitif)")
+        check(chrome == "Google Chrome", "a Chrome helper is named after the outermost app (\(String(describing: chrome)))")
+        check(name("/Applications/Solo.app/Contents/MacOS/VoiceIsolator") == nil, "Solo itself is unnamed")
+        check(name("/Applications/Solo.app/Contents/Helpers/Some Helper.app/Contents/MacOS/Some Helper") == nil,
+              "anything inside Solo is unnamed")
+        check(name("/usr/libexec/some-daemon") == nil, "a system daemon (no .app) is unnamed")
+        check(name("/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU") == nil,
+              "WebKit's GPU process (no .app) is unnamed")
+        check(name("/Applications/Unknown Thing.app/Contents/MacOS/Unknown Thing") == "Unknown Thing",
+              "no bundle id: the app's file name")
+        check(name("/Applications/Solo Extra.app/Contents/MacOS/x") == "Solo Extra", "a sibling named like Solo is not Solo")
+        // A running app (NSRunningApplication known) gets the same friendly override.
+        check(ReaderAppName.friendlyName(bundleID: "us.zoom.xos") == "Zoom", "Zoom's friendly name")
+        check(ReaderAppName.friendlyName(bundleID: "com.google.Chrome") == nil, "no override for others")
+        check(ReaderAppName.friendlyName(bundleID: nil) == nil, "no bundle id: no override")
     }
 
     /// Review m5: a reading process macOS can't name yet (an app just launching) isn't cached as

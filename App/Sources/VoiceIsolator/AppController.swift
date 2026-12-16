@@ -577,21 +577,34 @@ final class AppController: ObservableObject {
     }
 
     /// A reading process's app name, or nil for Solo itself and for processes that aren't user
-    /// apps (daemons and system helpers have no NSRunningApplication). A background helper
-    /// inside another app's bundle (Contents/...) is named after that app.
+    /// apps (system daemons, with no .app in their path). A background helper inside another
+    /// app's bundle (Contents/...) is named after that app. 1.6.2: a reader macOS gives no
+    /// running app for (Chrome's audio helper for Google Meet) is named from its executable's
+    /// path, and some apps get a friendlier name ("Zoom", not "zoom.us"): ReaderAppName.
     static func listeningAppName(_ pid: pid_t) -> String? {
-        guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
         let own = Bundle.main.bundleURL.standardizedFileURL.path
+        let bundleID: (String) -> String? = { Bundle(url: URL(fileURLWithPath: $0))?.bundleIdentifier }
+        guard let app = NSRunningApplication(processIdentifier: pid) else {
+            guard let path = executablePath(pid) else { return nil }
+            return ReaderAppName.name(executablePath: path, ownBundlePath: own, bundleID: bundleID)
+        }
         if app.bundleIdentifier != nil, app.bundleIdentifier == Bundle.main.bundleIdentifier { return nil }
-        guard app.activationPolicy == .prohibited else { return app.localizedName }
+        guard app.activationPolicy == .prohibited else {
+            return ReaderAppName.friendlyName(bundleID: app.bundleIdentifier) ?? app.localizedName
+        }
         guard let path = app.bundleURL?.standardizedFileURL.path else { return nil }
         // The outermost .app the helper sits in, if it isn't the helper itself.
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard let i = parts.firstIndex(where: { $0.hasSuffix(".app") }) else { return nil }
-        let outer = parts[...i].joined(separator: "/")
-        guard outer != path, outer != own, !outer.hasPrefix(own + "/") else { return nil }
-        let display = FileManager.default.displayName(atPath: outer)
-        return display.hasSuffix(".app") ? String(display.dropLast(4)) : display
+        guard let i = parts.firstIndex(where: { $0.hasSuffix(".app") }), i < parts.count - 1 else { return nil }
+        return ReaderAppName.name(executablePath: path, ownBundlePath: own, bundleID: bundleID)
+    }
+
+    /// The executable path of `pid` (proc_pidpath), or nil if macOS won't say.
+    private static func executablePath(_ pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard length > 0 else { return nil }
+        return URL(fileURLWithPath: String(cString: buffer)).standardizedFileURL.path
     }
 
     private func watchUsage(of device: AudioDeviceID) {
