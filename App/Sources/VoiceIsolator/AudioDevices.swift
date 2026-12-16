@@ -190,6 +190,8 @@ private var disagreementLogged: String?
 /// count, so losing it and getting it back are each logged once (this runs every 0.5 s).
 /// Main thread only, as above.
 private var driverCountMissingLogged = false
+/// Which source the "unavailable" line named, so a change of source is logged too (review m2).
+private var driverCountMissingSource: VirtualMicReaders.Source?
 
 extension AudioDevices {
     /// Number of call apps listening to the virtual mic, or nil when neither the driver nor
@@ -215,8 +217,9 @@ extension AudioDevices {
         if #available(macOS 14.0, *) { macOSPids = processesReading(device) }
         let decision = VirtualMicReaders.decide(driverCount: driverCount, macOSPids: macOSPids)
 
-        if driverCount == nil, !driverCountMissingLogged {
+        if driverCount == nil, !driverCountMissingLogged || decision.source != driverCountMissingSource {
             driverCountMissingLogged = true
+            driverCountMissingSource = decision.source
             Diag.note(decision.source == .macOS
                 ? "virtual mic: driver listener count unavailable; using macOS's list of reading apps"
                 : "virtual mic: driver listener count unavailable and macOS can't list reading apps; mic stays open")

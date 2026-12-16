@@ -356,7 +356,11 @@ final class AppController: ObservableObject {
     private func restartIfNeeded() {
         inputs = AudioDevices.inputs()
         let wanted = AudioDevices.resolveInput(uid: selectedInputUID)
-        let virtualPresent = AudioDevices.virtualMic() != nil
+        let virtualMic = AudioDevices.virtualMic()
+        let virtualPresent = virtualMic != nil
+        // 1.6.2 review m3: the virtual mic can come back with a new ID inside the 0.3 s
+        // coalescing window; follow it, or its listeners stay on the dead ID (free if unchanged).
+        if let virtualMic { watchUsage(of: virtualMic.id) }
         let inputChanged = pipeline.isRunning && wanted?.id != pipeline.inputDevice?.id
         if inputChanged || virtualPresent != driverInstalled || (!pipeline.isRunning && micNeeded()) {
             restart()
