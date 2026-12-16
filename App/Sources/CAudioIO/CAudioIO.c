@@ -158,9 +158,10 @@ struct vi_timeline {
     _Atomic uint32_t raw_lead;
     _Atomic float raw_gain;
     // Switch-over window [switch_from, switch_until) (1.6.1): set by the processing thread,
-    // read by the reader. switch_closing: processing thread only.
+    // read by the reader. switch_closing, switch_cap: processing thread only.
     _Atomic uint64_t switch_from, switch_until;
-    bool switch_closing;
+    bool switch_closing;        // a switch began and its new stage's output isn't back yet
+    uint64_t switch_cap;        // the open switch's latest end (VI_SWITCH_MAX_SAMPLES)
     // Reader-only state.
     int on_raw;                 // playing the raw layer
     int in_late;                // playing raw because processing is late (a busy stretch)
@@ -209,6 +210,7 @@ static void timeline_reset(vi_timeline *t)
     atomic_store(&t->switch_from, 0);
     atomic_store(&t->switch_until, 0);
     t->switch_closing = false;
+    t->switch_cap = 0;
     t->on_raw = 0;
     t->in_late = 0;
     t->fade_left = 0;
@@ -456,13 +458,19 @@ size_t vi_io_write_processed(vi_io *io, uint64_t pos, const float *x, size_t n)
 
 // Switch-over window (1.6.1). From the reader's position at the start of the rebuild: a gap
 // in the processed layer (gate to Off) also drops the processed audio not yet played, so the
-// raw mic stands in from there. Only the processing thread writes these.
+// raw mic stands in from there. Only the processing thread writes these. A switch that begins
+// while the last one's output isn't back yet (switch_closing) carries on that window, start
+// and cap included: repeated toggles or a stuck rebuild never stretch it past the cap.
 void vi_io_switch_begin(vi_io *io)
 {
     vi_timeline *t = io->tl;
-    const uint64_t r = atomic_load_explicit(&t->read_pos, memory_order_acquire);
-    atomic_store_explicit(&t->switch_from, r, memory_order_relaxed);
-    atomic_store_explicit(&t->switch_until, UINT64_MAX, memory_order_release);
+    if (!t->switch_closing) {
+        const uint64_t r = atomic_load_explicit(&t->read_pos, memory_order_acquire);
+        const uint64_t h = atomic_load_explicit(&t->head, memory_order_acquire);
+        t->switch_cap = h + atomic_load_explicit(&t->raw_lead, memory_order_relaxed) + VI_SWITCH_MAX_SAMPLES;
+        atomic_store_explicit(&t->switch_from, r, memory_order_relaxed);
+    }
+    atomic_store_explicit(&t->switch_until, t->switch_cap, memory_order_release);
     t->switch_closing = true;
 }
 
