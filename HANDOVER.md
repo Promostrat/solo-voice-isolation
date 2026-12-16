@@ -1,12 +1,13 @@
 # Solo - Voice Isolation Utility (Promostrat fork of mac-voice-isolator): handover
 
-Last audited: v1.6.1 · 2026-12-16 · Solo rebrand session (Claude Opus 5.5, MacBook Pro)
+Last audited: v1.6.2 · 2026-12-16 · Solo rebrand session (Claude Opus 5.5, MacBook Pro)
 
 ## Start here
 - **What this is:** Caleb's fork of `ilirhushi/mac-voice-isolator`, renamed **Solo** in 1.6.0: a menu bar app plus
   CoreAudio virtual mic ("Solo Microphone (Isolated)") that removes other voices (VoxLock / voice gates trained on
   his voice) and noise (DPDFNet) locally. Purpose: clean input for Raycast Dictation in a shared office.
-- **State right now (16 Dec, 11:34):** **Solo 1.6.1 installed** on the MacBook Pro and in daily use (1.6.0 rebrand
+- **State right now (16 Dec, 14:58):** **Solo 1.6.2 installed** (fixes 1.6.1's mic left open: after an app-only
+  install the driver's 'viUs' count reads back nil, so macOS's reader list now decides; Zoom and Chrome named). Before that, **1.6.1 installed** on the MacBook Pro and in daily use (1.6.0 rebrand
   installed 15 Dec 23:13; Caleb confirmed Raycast on "Solo Microphone (Isolated)" and said the real panel "looks epic").
   1.6.1: switching Solo, Only my voice, its mode or the noise filter no longer shows a false "Mac busy" (counted as a
   switch-over); status reads "Ready · mic" (grey, meters only) or "Raycast listening · mic" (names the reading apps);
@@ -30,8 +31,7 @@ Last audited: v1.6.1 · 2026-12-16 · Solo rebrand session (Claude Opus 5.5, Mac
   Name clash check: GitHub app brumm/Solo shares the name; Caleb kept Solo.
 - **Permissions in force (Caleb, 15 Dec; lapse once Solo is installed and checked):** never quit or replace the installed app while Raycast's dictation indicator shows; builders never show
   windows or menu bar items on screen (off-screen renders via `--render-ui <dir>` only).
-- **Waiting on Caleb:** nothing required. Optional: whether to add "Off" to the "Only my voice" row on an untrained mic (today only training, switching
-  mics or turning Solo off clears the red warning there).
+- **Waiting on Caleb:** nothing required. No "Off" on the untrained-mic row: Caleb, 16 Dec 2026, "we can live without it".
 
 ## The brief (current)
 - Goal: adopt the app as a locally managed fork and validate "Only my voice" for Raycast dictation. Adoption and
@@ -53,6 +53,7 @@ Last audited: v1.6.1 · 2026-12-16 · Solo rebrand session (Claude Opus 5.5, Mac
 
 ## Roadmap
 ### Built
+- macOS reader list when the driver count is missing; Zoom/Chrome named in the status (v1.6.2)
 - No false Mac busy on switch-overs, status names the listening app, install --app-only (v1.6.1)
 - Solo rebrand: names, vector icon, menu bar glyph, native panel and Settings, installer Raycast guard, login-item move, off-screen renders (v1.6.0)
 - Other voices to reject (train or import), onset 9 dB, first-match and confirmation-lapse rules, gate-level
@@ -131,15 +132,15 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 - If Solo Microphone (Isolated) becomes the system default input, pick the Hollyland explicitly in the app.
 
 ## Recent sessions
+- 2026-12-16 (1.6.1 -> 1.6.2): found mic open 2 h+ after app-only install (driver count nil); Caleb's Zoom/Meet test
+  named readers (zoom.us; Chrome helper unnamed); Tier A GO + 2 minors fixed. Next: offline voice-robustness tests once
+  Caleb records 6 clips (Documents/Solo voice tests: normal, mumble, chewing, tired, upbeat, dictation bursts).
 - 2026-12-16 (1.6.0 -> 1.6.1): Caleb's feedback: false Mac busy on toggle fixed, status wording (his pick, with app
   names), desk colleague leak test; Tier A review + one fix round; installed app-only.
 - 2026-12-15 (evening, 1.5.0 -> 1.6.0): Solo rebrand. Name clash check; two builders in parallel (names/icons/installer,
   panel/Settings); Tier A and chunk reviews, one fix round incl. Caleb's one-row "Only my voice"; whole-branch review GO.
   Installed 23:13 (third password try; sudo shim needed). Push blocked by SSH key.
-- 2026-12-15 (afternoon, 1.4.0 → 1.5.0): F18 tail-saver (three live iterations to find a reliable dictation signal);
-  colleague cohort with four offline experiments on his real audio (onset, continual learning: not worth it, first
-  match, overlap, turn-taking); two adversarial reviews with fix rounds; installed with both colleagues imported.
+- Older sessions: git log and docs/fork/CHANGES.md.
 
 ## Open questions
-- For Caleb: add "Off" to the "Only my voice" row on an untrained mic?
 - For Caleb: keep the mic open while the app runs (no start clipping, orange dot always on)? Default: no.
