@@ -1,9 +1,21 @@
 #!/usr/bin/env bash
 # Installs the driver (needs your admin password once) and the app.
+#   scripts/install.sh             driver and app
+#   scripts/install.sh --app-only  the app only: no admin password, no audio restart. Needs the
+#                                  driver already installed (refuses otherwise).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+APP_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --app-only) APP_ONLY=1 ;;
+    *) echo "Unknown option (only --app-only is known). Nothing was changed." >&2; exit 64 ;;
+  esac
+done
+
 DRIVER="build/driver/VoiceIsolator.driver"
+INSTALLED_DRIVER="/Library/Audio/Plug-Ins/HAL/VoiceIsolator.driver"
 APP="build/Solo.app"
 BIN="$APP/Contents/MacOS/VoiceIsolator"
 
@@ -13,26 +25,39 @@ BIN="$APP/Contents/MacOS/VoiceIsolator"
 source scripts/raycast-guard.sh
 refuse_if_other_app "/Applications/Solo.app"
 
-if [[ ! -d "$DRIVER" || ! -d "$APP" ]]; then
-  scripts/build.sh
+if [[ "$APP_ONLY" -eq 1 ]]; then
+  # The app shows no mic without the driver: install both instead.
+  if [[ ! -d "$INSTALLED_DRIVER" ]]; then
+    echo "The Solo driver isn't installed, so --app-only can't be used. Run scripts/install.sh without it. Nothing was changed." >&2
+    exit 1
+  fi
+  [[ -d "$APP" ]] || scripts/build.sh
+  APP_STEP_DONE="Nothing was changed."
+else
+  if [[ ! -d "$DRIVER" || ! -d "$APP" ]]; then
+    scripts/build.sh
+  fi
+  APP_STEP_DONE="Driver updated, app not replaced."
 fi
 
-echo "==> Admin password (for the driver in /Library/Audio/Plug-Ins/HAL)"
-sudo -v
-raycast_guard "$BIN" "Nothing was changed."
+if [[ "$APP_ONLY" -eq 0 ]]; then
+  echo "==> Admin password (for the driver in /Library/Audio/Plug-Ins/HAL)"
+  sudo -v
+  raycast_guard "$BIN" "Nothing was changed."
 
-echo "==> Installing driver to /Library/Audio/Plug-Ins/HAL"
-sudo rm -rf /Library/Audio/Plug-Ins/HAL/VoiceIsolator.driver
-sudo cp -R "$DRIVER" /Library/Audio/Plug-Ins/HAL/
-sudo chown -R root:wheel /Library/Audio/Plug-Ins/HAL/VoiceIsolator.driver
-echo "==> Restarting the audio system (sound drops out for a second)"
-raycast_guard "$BIN" "The new driver is copied but not loaded yet (the audio system wasn't restarted), and the app wasn't replaced."
-sudo killall coreaudiod || true
-sleep 2
+  echo "==> Installing driver to /Library/Audio/Plug-Ins/HAL"
+  sudo rm -rf "$INSTALLED_DRIVER"
+  sudo cp -R "$DRIVER" /Library/Audio/Plug-Ins/HAL/
+  sudo chown -R root:wheel "$INSTALLED_DRIVER"
+  echo "==> Restarting the audio system (sound drops out for a second)"
+  raycast_guard "$BIN" "The new driver is copied but not loaded yet (the audio system wasn't restarted), and the app wasn't replaced."
+  sudo killall coreaudiod || true
+  sleep 2
+fi
 
 echo "==> Installing app to /Applications"
 # Quit by bundle id (every name the app has had), only if it's running so nothing is launched.
-raycast_guard "$BIN" "Driver updated, app not replaced."
+raycast_guard "$BIN" "$APP_STEP_DONE"
 osascript -e 'if application id "agency.prompt-digital.VoiceIsolator" is running then tell application id "agency.prompt-digital.VoiceIsolator" to quit' >/dev/null 2>&1 || true
 osascript -e 'quit app "Mac Voice Isolator"' >/dev/null 2>&1 || true
 osascript -e 'quit app "Voice Isolator"' >/dev/null 2>&1 || true
@@ -42,7 +67,7 @@ for _ in {1..20}; do
   sleep 0.5
 done
 if pgrep -f '/(Mac Voice Isolator|Voice Isolator|Solo)\.app/Contents/MacOS/VoiceIsolator' >/dev/null; then
-  echo "The running app didn't quit within 10 s. Driver updated, app not replaced. Quit it from its menu, then run this again." >&2
+  echo "The running app didn't quit within 10 s. $APP_STEP_DONE Quit it from its menu, then run this again." >&2
   exit 1
 fi
 rm -rf "/Applications/Voice Isolator.app"       # name used before v1.0

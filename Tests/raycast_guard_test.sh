@@ -126,21 +126,59 @@ for s in install.sh install-release.sh uninstall.sh; do
   check '! grep -qE "^[[:space:]]*(raycast_guard|refuse_if_other_app)[[:space:]]*\(\)" "$f"' "$s defines no guard of its own"
   check 'grep -q "raycast-guard.sh" "$f"' "$s sources raycast-guard.sh"
   check '! grep -q "alarm shift" "$f"' "$s has no copy of the old timeout"
-  first_change=$(grep -nE '^(sudo |rm |cp |xattr |osascript |defaults |tccutil )' "$f" | head -1 | cut -d: -f1)
+  # Steps may sit indented inside a block (install.sh's driver block, 1.6.1).
+  first_change=$(grep -nE '^[[:space:]]*(sudo |rm |cp |xattr |osascript |defaults |tccutil )' "$f" | head -1 | cut -d: -f1)
   other_line=$(grep -n 'refuse_if_other_app "/Applications/' "$f" | head -1 | cut -d: -f1)
-  guard_line=$(grep -nE '^raycast_guard ' "$f" | head -1 | cut -d: -f1)
+  guard_line=$(grep -nE '^[[:space:]]*raycast_guard ' "$f" | head -1 | cut -d: -f1)
   check '[[ -n "$other_line" && "$other_line" -lt "$first_change" ]]' "$s: another app's Solo.app refused before any change"
-  check '[[ -n "$guard_line" && "$guard_line" -lt "$(grep -nE "^(sudo (rm|cp|killall)|rm |osascript )" "$f" | head -1 | cut -d: -f1)" ]]' \
+  check '[[ -n "$guard_line" && "$guard_line" -lt "$(grep -nE "^[[:space:]]*(sudo (rm|cp|killall)|rm |osascript )" "$f" | head -1 | cut -d: -f1)" ]]' \
     "$s: Raycast checked before anything is removed, copied, restarted or quit"
 done
 for s in install.sh install-release.sh; do
   f="$ROOT/scripts/$s"
   # The line before the audio restart, and before the first quit, is a guard call.
-  before_kill=$(grep -B1 -E '^sudo killall coreaudiod' "$f" | head -1)
+  before_kill=$(grep -B1 -E '^[[:space:]]*sudo killall coreaudiod' "$f" | head -1 | sed -E 's/^[[:space:]]+//')
   before_quit=$(grep -B1 -E '^osascript ' "$f" | head -1)
   check '[[ "$before_kill" == raycast_guard* ]]' "$s: checks again right before restarting the audio system (got: $before_kill)"
   check '[[ "$before_quit" == raycast_guard* ]]' "$s: checks again right before quitting the app (got: $before_quit)"
 done
+
+# 10. install.sh --app-only (1.6.1): no driver copy, no audio restart, no sudo at all; the
+# ownership check, the Raycast guard before quitting, the wait for the old app to quit, the copy
+# and the open all still run; refuses (before any change) if no driver is installed.
+f="$ROOT/scripts/install.sh"
+code_lines() { grep -nE "$1" "$f" | grep -vE '^[0-9]+:[[:space:]]*#' | cut -d: -f1; }
+check 'grep -qE "^[[:space:]]*--app-only\)[[:space:]]*APP_ONLY=1" "$f"' "install.sh takes --app-only"
+check 'grep -qE "^[[:space:]]*\*\).*Nothing was changed.*exit" "$f"' "install.sh refuses an unknown option before doing anything"
+drv_start=$(grep -nE '^if \[\[ "\$APP_ONLY" -eq 0 \]\]; then$' "$f" | head -1 | cut -d: -f1)
+drv_end=$(awk -v s="${drv_start:-0}" 'NR > s && /^fi$/ { print NR; exit }' "$f")
+check '[[ -n "$drv_start" && -n "$drv_end" ]]' "install.sh has a driver block skipped by --app-only"
+if [[ -n "$drv_start" && -n "$drv_end" ]]; then
+  # Everything that needs the password or touches the audio system is inside the driver block.
+  for n in $(code_lines '(^|[[:space:];&|(])sudo([[:space:]]|$)|killall|chown|cp -R "\$DRIVER"|rm -rf "\$INSTALLED_DRIVER"'); do
+    check '[[ $n -gt $drv_start && $n -lt $drv_end ]]' "install.sh line $n (sudo, driver or audio restart) runs with --app-only"
+  done
+  check '[[ -n "$(code_lines "sudo killall coreaudiod")" ]]' "install.sh still restarts the audio system without --app-only"
+  # The app steps are shared: after the driver block, not inside any APP_ONLY branch.
+  for pat in '^raycast_guard "\$BIN"' '^osascript ' '^  pgrep -f ' '^rm -rf "/Applications/Solo.app"' '^cp -R "\$APP" /Applications/' '^open "/Applications/Solo.app"'; do
+    n=$(grep -nE "$pat" "$f" | head -1 | cut -d: -f1)
+    check '[[ -n "$n" && $n -gt $drv_end ]]' "install.sh: app step /$pat/ missing or not shared with --app-only"
+  done
+  # Waits for the old app to quit between quitting it and replacing it.
+  q=$(grep -nE '^osascript ' "$f" | tail -1 | cut -d: -f1)
+  w=$(grep -nE 'pgrep -f' "$f" | head -1 | cut -d: -f1)
+  r=$(grep -nE '^rm -rf "/Applications/Solo.app"' "$f" | head -1 | cut -d: -f1)
+  check '[[ -n "$w" && $q -lt $w && $w -lt $r ]]' "install.sh waits for the old app to quit before replacing it"
+  # The ownership check runs for both, first; the missing-driver refusal comes before any change.
+  other_line=$(grep -n '^refuse_if_other_app "/Applications/Solo.app"' "$f" | head -1 | cut -d: -f1)
+  first_if=$(grep -nE '^if \[\[ "\$APP_ONLY"' "$f" | head -1 | cut -d: -f1)
+  check '[[ -n "$other_line" && -n "$first_if" && $other_line -lt $first_if ]]' "install.sh: ownership check runs before either path"
+  miss=$(grep -nE '^[[:space:]]*if \[\[ ! -d "\$INSTALLED_DRIVER" \]\]; then' "$f" | head -1 | cut -d: -f1)
+  first_change=$(grep -nE '^[[:space:]]*(sudo |rm |cp |osascript |scripts/build.sh|\[\[ -d "\$APP" \]\] \|\| scripts/build.sh)' "$f" | head -1 | cut -d: -f1)
+  check '[[ -n "$miss" && $miss -lt $first_change && $miss -lt $drv_start ]]' "install.sh --app-only refuses without a driver before any change"
+  check 'grep -qE "^INSTALLED_DRIVER=\"/Library/Audio/Plug-Ins/HAL/VoiceIsolator.driver\"$" "$f"' "install.sh checks the installed driver's real path"
+  check 'awk -v m="$miss" "NR > m && NR <= m + 3" "$f" | grep -qE "exit 1"' "install.sh --app-only exits when the driver is missing"
+fi
 # The release zip carries the guard beside the scripts that source it.
 check 'grep -q "scripts/raycast-guard.sh" "$ROOT/.github/workflows/release.yml"' "release.yml packages raycast-guard.sh"
 
