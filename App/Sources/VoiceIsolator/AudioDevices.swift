@@ -186,38 +186,59 @@ private var activeUsersAddress = AudioObjectPropertyAddress(
 /// Main thread only (every caller of virtualMicUsers runs there).
 private var disagreementLogged: String?
 
+/// Whether "driver listener count unavailable" is the last thing logged about the driver's
+/// count, so losing it and getting it back are each logged once (this runs every 0.5 s).
+/// Main thread only, as above.
+private var driverCountMissingLogged = false
+
 extension AudioDevices {
-    /// Number of call apps listening to the virtual mic, or nil when the
-    /// installed driver is too old to report it.
+    /// Number of call apps listening to the virtual mic, or nil when neither the driver nor
+    /// macOS can say (the real mic then stays open).
     static func virtualMicUsers(_ device: AudioDeviceID) -> Int? {
         virtualMicReaders(device).count
     }
 
     /// The number of apps listening (as `virtualMicUsers`) and, when macOS can say, which
     /// processes they are (1.6.1: the green status names them). `pids` is nil when only the
-    /// driver's count is known.
+    /// driver's count is known; both are nil when neither can say.
     static func virtualMicReaders(_ device: AudioDeviceID) -> (count: Int?, pids: [pid_t]?) {
-        guard let driverCount = driverListenerCount(device) else { return (nil, nil) }
+        let driverCount = driverListenerCount(device)
         // Fork: the driver's count can go stale (a client that started I/O but was
         // never seen to stop left a phantom listener, which kept processing running
         // for hours). macOS 14+ can say which processes really read the device, so
         // trust that and log any disagreement. The driver's change notification
         // still tells us when to re-check.
-        if #available(macOS 14.0, *), let pids = processesReading(device) {
-            let real = pids.count
+        // 1.6.2: the driver's count can also read back empty (after an app-only install;
+        // likely the HAL dropping the custom property when the driver removes and re-adds
+        // the device). macOS's list is then used on its own (VirtualMicReaders.decide).
+        var macOSPids: [pid_t]?
+        if #available(macOS 14.0, *) { macOSPids = processesReading(device) }
+        let decision = VirtualMicReaders.decide(driverCount: driverCount, macOSPids: macOSPids)
+
+        if driverCount == nil, !driverCountMissingLogged {
+            driverCountMissingLogged = true
+            Diag.note(decision.source == .macOS
+                ? "virtual mic: driver listener count unavailable; using macOS's list of reading apps"
+                : "virtual mic: driver listener count unavailable and macOS can't list reading apps; mic stays open")
+        } else if driverCount != nil, driverCountMissingLogged {
+            driverCountMissingLogged = false
+            Diag.note("virtual mic: driver listener count available again")
+        }
+
+        if let driverCount, decision.source == .macOS, let real = decision.count {
             if real != driverCount, disagreementLogged != "\(driverCount)/\(real)" {
                 disagreementLogged = "\(driverCount)/\(real)"
                 Diag.note("virtual mic: driver reports \(driverCount) listener(s), macOS reports \(real); using macOS")
             }
             if real == driverCount { disagreementLogged = nil }
-            return (real, pids)
         }
-        return (driverCount, nil)
+        return (decision.count, decision.pids)
     }
 
     /// The driver's own count of apps running I/O on the virtual mic (one property read, any
-    /// thread), or nil when the driver is too old to report it. It can stay too high (a phantom
-    /// listener) but has not been seen too low.
+    /// thread), or nil when the driver is too old to report it or the property reads back empty
+    /// (seen after an app-only install in 1.6.2). It can stay too high (a phantom listener) but
+    /// has not been seen too low.
     static func driverListenerCount(_ device: AudioDeviceID) -> Int? {
         var address = activeUsersAddress
         guard AudioObjectHasProperty(device, &address) else { return nil }

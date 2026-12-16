@@ -4,6 +4,27 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream except where noted (heartbeat in 1.3.0, the mic name in the Solo rebrand); every other change below is in the app or the scripts.
 
+## 1.6.2 (16 Dec 2026): the real mic closes again after an app-only install
+
+From Caleb's log of 16 Dec: after installing 1.6.1 app-only (no audio restart) the log said "apps
+listening to the virtual mic: unknown", the real mic stayed open for two hours and the green status
+couldn't name the listening app.
+
+- **Listening apps from macOS when the driver can't say:** the driver's own count of listening apps
+  read back empty after the app-only install (likely macOS dropping the driver's custom property
+  when the driver removes and re-adds the device; the driver is unchanged). Solo now uses macOS's
+  list of apps reading its mic on its own whenever that list is known (macOS 14+), so the mic
+  closes when nobody listens and the green status names the app. Only when neither can say does the
+  mic stay open as before. Losing and regaining the driver's count are each logged once ("virtual
+  mic: driver listener count unavailable; using macOS's list of reading apps"). Tests:
+  `Tests/mic_demand_test.swift` (all four combinations).
+- **Zoom and Google Meet named:** from Caleb's live test the same day. The green status said
+  "zoom.us listening" for Zoom and plain "Listening" for Google Meet in Chrome (Chrome's audio
+  helper isn't a running app macOS can name). It now says "Zoom listening" (a friendly name by
+  Zoom's bundle id) and "Google Chrome listening" (a reader macOS can't name is named after the
+  outermost app its program sits in). Solo itself and system processes outside any app stay
+  unnamed. Tests: `Tests/mic_demand_test.swift`.
+
 ## 1.6.1 (16 Dec 2026): switch-overs aren't "Mac busy", who is listening, app-only install
 
 From Caleb's log of 16 Dec (switching Solo off lit "Mac busy") and his choices that day.

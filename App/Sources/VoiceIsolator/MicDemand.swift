@@ -34,12 +34,29 @@ struct MicDemand: Equatable {
     /// the training window isn't open.
     var previewOnly: Bool { previewOpen && !appListening && !enrollmentWindowOpen }
 
-    /// Drivers from before the listener count can't report it (`users` nil): the mic then
-    /// stays open as before. No virtual mic means nobody can be listening.
+    /// When neither the driver nor macOS can say how many apps listen (`users` nil): the mic
+    /// then stays open as before. No virtual mic means nobody can be listening.
     static func appListening(virtualMicPresent: Bool, users: Int?) -> Bool {
         guard virtualMicPresent else { return false }
         guard let users else { return true }
         return users > 0
+    }
+}
+
+/// Where the count of apps listening to the virtual mic comes from. Pure: the app reads the
+/// driver's count and macOS's list of reading processes and passes them in.
+/// macOS's list (macOS 14+) wins whenever it is known: the driver's count can go stale (a
+/// phantom listener) and, since 1.6.2, is not required at all (it read back empty after an
+/// app-only install, which kept the real mic open for hours). Only when neither can say is the
+/// count unknown (nil), which keeps the mic open (`MicDemand.appListening`).
+enum VirtualMicReaders {
+    enum Source: Equatable { case macOS, driver, unknown }
+
+    static func decide(driverCount: Int?, macOSPids: [Int32]?)
+        -> (count: Int?, pids: [Int32]?, source: Source) {
+        if let macOSPids { return (macOSPids.count, macOSPids, .macOS) }
+        if let driverCount { return (driverCount, nil, .driver) }
+        return (nil, nil, .unknown)
     }
 }
 
@@ -63,6 +80,33 @@ enum ListeningApps {
         case 2: return "\(sorted[0]) and \(sorted[1]) listening"
         default: return "\(sorted.count) apps listening"
         }
+    }
+}
+
+/// The green status's name for a reading process (1.6.2, Caleb's live test 16 Dec 2026: Zoom
+/// showed as "zoom.us", and Google Meet in Chrome as plain "Listening" because the reader is a
+/// Chrome helper macOS gives no running app for). Pure: the app passes the executable path
+/// (proc_pidpath) and a bundle-id lookup in.
+enum ReaderAppName {
+    /// Names people know an app by, where its own name differs, by bundle identifier.
+    static let friendlyNames: [String: String] = ["us.zoom.xos": "Zoom"]
+
+    static func friendlyName(bundleID: String?) -> String? {
+        bundleID.flatMap { friendlyNames[$0] }
+    }
+
+    /// The outermost .app in `executablePath`, by its friendly name or its file name without
+    /// ".app"; nil for a path with no .app (system daemons, WebKit's GPU process) and for Solo's
+    /// own bundle or anything inside it. `bundleID` maps the outer .app's path to its bundle id.
+    static func name(executablePath: String, ownBundlePath: String,
+                     bundleID: (String) -> String?) -> String? {
+        let parts = executablePath.split(separator: "/", omittingEmptySubsequences: false)
+        guard let i = parts.firstIndex(where: { $0.hasSuffix(".app") }) else { return nil }
+        let outer = parts[...i].joined(separator: "/")
+        guard outer != ownBundlePath, !outer.hasPrefix(ownBundlePath + "/") else { return nil }
+        if let friendly = friendlyName(bundleID: bundleID(outer)) { return friendly }
+        let file = parts[i].dropLast(4)
+        return file.isEmpty ? nil : String(file)
     }
 }
 
