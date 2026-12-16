@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Installs the driver (needs your admin password once) and the app.
+# Builds (scripts/build.sh, every time), then installs the driver (needs your admin password
+# once) and the app.
 #   scripts/install.sh             driver and app
 #   scripts/install.sh --app-only  the app only: no admin password, no audio restart. Needs the
 #                                  driver already installed (refuses otherwise).
@@ -31,13 +32,21 @@ if [[ "$APP_ONLY" -eq 1 ]]; then
     echo "The Solo driver isn't installed, so --app-only can't be used. Run scripts/install.sh without it. Nothing was changed." >&2
     exit 1
   fi
-  [[ -d "$APP" ]] || scripts/build.sh
   APP_STEP_DONE="Nothing was changed."
+  QUIT_FAILED="Solo was asked to quit but is still running; nothing was replaced."
 else
-  if [[ ! -d "$DRIVER" || ! -d "$APP" ]]; then
-    scripts/build.sh
-  fi
   APP_STEP_DONE="Driver updated, app not replaced."
+  QUIT_FAILED="Solo was asked to quit but is still running; the driver was updated, the app not replaced."
+fi
+
+# Always build, so what gets installed is this checkout's code, never an older build left in
+# build/. Then the built app must carry this checkout's version.
+scripts/build.sh || { echo "The build failed. Nothing was changed." >&2; exit 1; }
+WANT_VERSION="$(tr -d '[:space:]' < VERSION)"
+BUILT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null || true)"
+if [[ -z "$WANT_VERSION" || "$BUILT_VERSION" != "$WANT_VERSION" ]]; then
+  echo "The app in build/ doesn't match VERSION after the build. Nothing was changed." >&2
+  exit 1
 fi
 
 if [[ "$APP_ONLY" -eq 0 ]]; then
@@ -67,7 +76,7 @@ for _ in {1..20}; do
   sleep 0.5
 done
 if pgrep -f '/(Mac Voice Isolator|Voice Isolator|Solo)\.app/Contents/MacOS/VoiceIsolator' >/dev/null; then
-  echo "The running app didn't quit within 10 s. $APP_STEP_DONE Quit it from its menu, then run this again." >&2
+  echo "$QUIT_FAILED Quit it from its menu, then run this again." >&2
   exit 1
 fi
 rm -rf "/Applications/Voice Isolator.app"       # name used before v1.0

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Test of the installers' shared guards (scripts/raycast-guard.sh), with fake app binaries in a
-# temp folder: no real app, Raycast, sudo, driver or /Applications is touched, and the install
-# scripts themselves are never run (only read). About 25 s (two cases wait out the 10 s limit).
+# temp folder: no real app, Raycast, sudo, driver or /Applications is touched. The install scripts
+# are read; install.sh is also run, as a sandboxed copy with logging stubs for every command that
+# could change anything (section 12). About 25 s (two cases wait out the 10 s limit).
 #   Tests/raycast_guard_test.sh
 # Exit codes of `VoiceIsolator --raycast-dictating`: 0 not dictating (carry on), 3 dictating,
 # anything else couldn't tell. Everything but a clean 0 from a usable binary must refuse.
@@ -179,6 +180,81 @@ if [[ -n "$drv_start" && -n "$drv_end" ]]; then
   check 'grep -qE "^INSTALLED_DRIVER=\"/Library/Audio/Plug-Ins/HAL/VoiceIsolator.driver\"$" "$f"' "install.sh checks the installed driver's real path"
   check 'awk -v m="$miss" "NR > m && NR <= m + 3" "$f" | grep -qE "exit 1"' "install.sh --app-only exits when the driver is missing"
 fi
+# 11. install.sh always builds first (review, 1.6.1): never an older build left in build/. The
+# build runs, unconditionally, before anything changes, for both paths; then the built app's
+# version must be VERSION's, or it refuses before any change.
+build_lines=$(code_lines 'scripts/build\.sh')
+build_line=$(grep -nE '^scripts/build\.sh( |$)' "$f" | head -1 | cut -d: -f1)
+check '[[ -n "$build_line" ]]' "install.sh runs scripts/build.sh unconditionally (at the top level, not inside an if)"
+check '[[ "$(printf "%s\n" $build_lines | grep -c .)" -eq 1 ]]' "install.sh calls scripts/build.sh exactly once (no conditional build left): lines $build_lines"
+check '! grep -qE "(\|\||&&)[[:space:]]*scripts/build\.sh" "$f"' "install.sh has no conditional build"
+first_real_change=$(grep -nE '^[[:space:]]*(sudo |rm |cp |osascript |open )' "$f" | head -1 | cut -d: -f1)
+version_line=$(grep -nE 'CFBundleShortVersionString' "$f" | head -1 | cut -d: -f1)
+check '[[ -n "$build_line" && -n "$first_real_change" && $build_line -lt $first_real_change ]]' "install.sh builds before anything changes"
+check '[[ -n "$version_line" && $version_line -gt ${build_line:-0} && $version_line -lt ${first_real_change:-0} ]]' \
+  "install.sh checks the built version after the build and before any change"
+check 'grep -qE "< VERSION" "$f"' "install.sh compares with the VERSION file"
+other_line=$(grep -n '^refuse_if_other_app "/Applications/Solo.app"' "$f" | head -1 | cut -d: -f1)
+check '[[ -n "$build_line" && $other_line -lt $build_line && $miss -lt $build_line ]]' "install.sh refuses another app's Solo.app and a missing driver before building"
+check 'grep -qF "Solo was asked to quit but is still running; nothing was replaced." "$f"' "install.sh --app-only says the old app is still running and nothing was replaced"
+
+# 12. The same, run: a sandboxed copy of install.sh with every command that could change
+# anything (sudo, rm, cp, osascript, killall, open, pgrep, sleep) replaced by a logging stub, and
+# a fake build.sh. Paths are pointed into the sandbox too; nothing outside it is touched.
+# run_install <name> <build version|FAIL> [args...]: sets OUT, CODE, CALLS.
+run_install() {
+  local name="$1" ver="$2" sb="$TMP/install/$1"
+  shift 2
+  mkdir -p "$sb/repo/scripts" "$sb/bin" "$sb/Applications" "$sb/Library/Audio/Plug-Ins/HAL/VoiceIsolator.driver"
+  : > "$sb/calls.log"
+  sed -e "s#/Applications#$sb/Applications#g" -e "s#/Library/Audio#$sb/Library/Audio#g" "$f" > "$sb/repo/scripts/install.sh"
+  /bin/cp "$ROOT/scripts/raycast-guard.sh" "$sb/repo/scripts/"
+  /bin/cp "$ROOT/VERSION" "$sb/repo/VERSION"
+  chmod +x "$sb/repo/scripts/install.sh"
+  for c in sudo rm cp osascript killall open sleep; do
+    printf '#!/bin/bash\necho "%s $*" >> "%s"\n' "$c" "$sb/calls.log" > "$sb/bin/$c"
+    chmod +x "$sb/bin/$c"
+  done
+  printf '#!/bin/bash\necho "pgrep $*" >> "%s"\n[[ -f "%s/running" ]]\n' "$sb/calls.log" "$sb" > "$sb/bin/pgrep"
+  chmod +x "$sb/bin/pgrep"
+  # A stale build already in build/ (the old version): it must never be what gets installed.
+  mkdir -p "$sb/repo/build/Solo.app/Contents/MacOS" "$sb/repo/build/driver/VoiceIsolator.driver"
+  printf '#!/bin/bash\n# --raycast-dictating\nexit 0\n' > "$sb/repo/build/Solo.app/Contents/MacOS/VoiceIsolator"
+  chmod +x "$sb/repo/build/Solo.app/Contents/MacOS/VoiceIsolator"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string 0.0.1" "$sb/repo/build/Solo.app/Contents/Info.plist" >/dev/null
+  # The fake build: logs itself, then sets the built app's version (or fails).
+  if [[ "$ver" == FAIL ]]; then
+    printf '#!/bin/bash\necho "build.sh" >> "%s"\nexit 1\n' "$sb/calls.log" > "$sb/repo/scripts/build.sh"
+  else
+    printf '#!/bin/bash\necho "build.sh" >> "%s"\n/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString %s" build/Solo.app/Contents/Info.plist\n' \
+      "$sb/calls.log" "$ver" > "$sb/repo/scripts/build.sh"
+  fi
+  chmod +x "$sb/repo/scripts/build.sh"
+  [[ "$name" == stuck* ]] && touch "$sb/running"
+  OUT=$( cd "$sb/repo" && PATH="$sb/bin:$PATH" ./scripts/install.sh "$@" 2>&1 ); CODE=$?
+  CALLS=$(cat "$sb/calls.log")
+}
+# changes: the logged calls that would change something (everything but the build and pgrep).
+changes() { printf '%s\n' "$CALLS" | grep -vE '^(build\.sh|pgrep |sudo -v|sleep )' | grep -c .; }
+VER=$(tr -d '[:space:]' < "$ROOT/VERSION")
+for args in "" "--app-only"; do
+  run_install "fresh${args}" "$VER" $args
+  check '[[ $CODE -eq 0 ]]' "install.sh $args with a stale build: exit $CODE ($OUT)"
+  check '[[ "$(printf "%s\n" "$CALLS" | head -1)" == build.sh ]]' "install.sh $args rebuilds first even with a build already there (calls: $(echo $CALLS))"
+  check 'printf "%s\n" "$CALLS" | grep -q "^open "' "install.sh $args installs once the build matches"
+  run_install "mismatch${args}" "0.0.2" $args
+  check '[[ $CODE -ne 0 && "$OUT" == *"doesn'"'"'t match VERSION"* && "$OUT" == *"Nothing was changed."* ]]' \
+    "install.sh $args refuses a build whose version isn't VERSION (got $CODE: $OUT)"
+  check '[[ $(changes) -eq 0 ]]' "install.sh $args changed something with the wrong version built: $(echo $CALLS)"
+  run_install "buildfail${args}" FAIL $args
+  check '[[ $CODE -ne 0 && "$OUT" == *"Nothing was changed."* && $(changes) -eq 0 ]]' \
+    "install.sh $args refuses when the build fails, changing nothing (got $CODE: $OUT; calls: $(echo $CALLS))"
+done
+run_install "stuck-app-only" "$VER" --app-only
+check '[[ $CODE -ne 0 && "$OUT" == *"Solo was asked to quit but is still running; nothing was replaced."* ]]' \
+  "--app-only with the old app still running says so (got $CODE: $OUT)"
+check '! printf "%s\n" "$CALLS" | grep -qE "^(rm|cp|open) "' "--app-only with the old app still running replaced something: $(echo $CALLS)"
+
 # The release zip carries the guard beside the scripts that source it.
 check 'grep -q "scripts/raycast-guard.sh" "$ROOT/.github/workflows/release.yml"' "release.yml packages raycast-guard.sh"
 
