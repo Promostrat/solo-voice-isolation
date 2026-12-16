@@ -131,5 +131,38 @@ enum MicDemandTest {
         check(ListeningApps.status(pids: nil, name: lookup) == "Listening", "macOS can't say (driver count only)")
         // Empty names count as unknown.
         check(ListeningApps.status(pids: [5], name: { _ in "" }) == "Listening", "empty name")
+        listeningNamesRetry()
+    }
+
+    /// Review m5: a reading process macOS can't name yet (an app just launching) isn't cached as
+    /// unnamed: the same list is looked up again on the next check, a few times at most (a
+    /// daemon never gets a name), and a fully named list is looked up once.
+    static func listeningNamesRetry() {
+        var known: [Int32: String] = [:]
+        var lookups = 0
+        let lookup: (Int32) -> String? = { lookups += 1; return known[$0] }
+        var cache = ListeningNames()
+        let first = cache.update(pids: [101], name: lookup)
+        check(first?.text == "Listening" && first?.retry == true, "unnamed reader: plain status, look again (\(String(describing: first)))")
+        known[101] = "Raycast"
+        let again = cache.update(pids: [101], name: lookup)
+        check(again?.text == "Raycast listening", "same list looked up again once named: \(String(describing: again))")
+        check(again?.retry == false, "all named: no more looking")
+        let before = lookups
+        check(cache.update(pids: [101], name: lookup) == nil && lookups == before, "a named list isn't looked up again")
+
+        // A process that never gets a name stops being retried after a few tries.
+        var daemon = ListeningNames()
+        var tries = 0
+        while let r = daemon.update(pids: [999], name: { _ in nil }), r.retry, tries < 100 { tries += 1 }
+        check(tries == ListeningNames.maxRetries, "retries for an unnamed process: \(tries), \(ListeningNames.maxRetries) expected")
+        check(daemon.update(pids: [999], name: { _ in nil }) == nil, "given up: no more lookups for that list")
+        // A new list starts over.
+        let changed = daemon.update(pids: [999, 101], name: { $0 == 101 ? "Raycast" : nil })
+        check(changed?.text == "Raycast listening" && changed?.retry == true, "a new list is looked up: \(String(describing: changed))")
+        // macOS can't say (nil): nothing to retry.
+        var none = ListeningNames()
+        check(none.update(pids: nil, name: lookup)?.retry == false, "no list: nothing to retry")
+        check(none.update(pids: nil, name: lookup) == nil, "no list again: unchanged")
     }
 }

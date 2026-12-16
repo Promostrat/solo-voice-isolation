@@ -66,6 +66,41 @@ enum ListeningApps {
     }
 }
 
+/// When the green status looks the reading apps' names up (review m5): once per list of reading
+/// processes, except that a list with a process macOS can't name yet (an app still launching)
+/// isn't kept: it is looked up again on the next check, `maxRetries` times at most (a daemon or
+/// system helper never gets a name).
+struct ListeningNames {
+    static let maxRetries = 5
+
+    /// The list last named for good (outer nil: none yet; inner nil: macOS couldn't say).
+    private var settled: [Int32]?? = .none
+    private var pending: [Int32]?
+    private var retries = 0
+
+    /// The status text and whether to look again shortly, or nil when the list is unchanged
+    /// and settled (nothing to do).
+    mutating func update(pids: [Int32]?, name: (Int32) -> String?) -> (text: String, retry: Bool)? {
+        let sorted = pids?.sorted()
+        if case let .some(last) = settled, last == sorted { return nil }
+        if sorted != pending { retries = 0 }
+        pending = sorted
+        var unnamed = false
+        let text = ListeningApps.status(pids: sorted) { pid in
+            let n = name(pid)
+            if n == nil || n?.isEmpty == true { unnamed = true }
+            return n
+        }
+        if unnamed && retries < Self.maxRetries {
+            retries += 1
+            settled = .none
+            return (text, true)
+        }
+        settled = .some(sorted)
+        return (text, false)
+    }
+}
+
 /// Windows that want the mic open to show levels.
 enum PreviewSource: Hashable {
     case panel
