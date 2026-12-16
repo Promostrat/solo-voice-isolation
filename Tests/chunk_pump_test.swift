@@ -52,6 +52,10 @@ enum ChunkPumpTest {
         overflowPosition()
         gateWarmupDropped()
         gateToOffKeepsLead()
+        switchOverCountedApart()
+        slowSwitchCountedApart()
+        lateAfterSwitchStillReported()
+        lateWithoutSwitchStillReported()
         if failures > 0 {
             print("chunk_pump_test: \(failures) failure(s)")
             exit(1)
@@ -181,5 +185,131 @@ enum ChunkPumpTest {
         feed(io, chunk)
         pump.pump(chunk: chunk, keepGoing: { true }) { $0 }
         check(pump.lastWritePos == UInt64(chunk * 2), "gate again at \(String(describing: pump.lastWritePos))")
+    }
+
+    // MARK: - Switch-overs (1.6.1)
+    //
+    // Owner's log, 16 Dec 10:39: switching Solo off while the Speaker gate ran logged
+    // "processing fell behind: 0.1 s passed unfiltered" and lit the "Mac busy" caption. The raw
+    // mic standing in there is the planned hand-over of the gate's 300 ms delay line (gate to Off
+    // keeps the lead), not a busy Mac. These run the real pump, queue, timeline and reader in
+    // simulated time: a mic block of 512 samples, then the processing thread's turn, then a
+    // reader pull of 512.
+
+    /// A 300 ms delay line, as the gates' look-ahead (output keeps the input's length).
+    final class DelayStage {
+        var line = [Float](repeating: 0, count: lead)
+        func process(_ x: [Float]) -> [Float] {
+            line.append(contentsOf: x)
+            let out = Array(line[0..<x.count])
+            line.removeFirst(x.count)
+            return out
+        }
+    }
+
+    final class Sim {
+        let io: UnsafeMutablePointer<vi_io>
+        let pump: ChunkPump
+        var stage: DelayStage? = DelayStage()
+        var out = [Float](repeating: 0, count: 512)
+        init() {
+            (io, pump) = ChunkPumpTest.make()
+            vi_io_set_raw_lead(io, UInt32(pump.setPlan(exact: true, stageDelay: lead)), 1)
+        }
+        deinit { vi_io_destroy(io) }
+
+        /// `blocks` mic blocks; the processing thread runs only if `processing`.
+        func run(_ blocks: Int, processing: Bool = true) {
+            for _ in 0..<blocks {
+                feed(io, 512)
+                if processing {
+                    pump.pump(chunk: chunk, keepGoing: { true }) { [self] in stage?.process($0) ?? $0 }
+                }
+                out.withUnsafeMutableBufferPointer { vi_output_pull(io, $0.baseAddress, 512) }
+            }
+        }
+
+        /// A planned reconfiguration as Processor.run does it; `stallBlocks`: how long the rebuild
+        /// keeps the processing thread away (mic and reader carry on).
+        func reconfigure(gate: Bool, stallBlocks: Int = 0) {
+            vi_io_switch_begin(io)
+            run(stallBlocks, processing: false)
+            stage = gate ? DelayStage() : nil
+            vi_io_set_raw_lead(io, UInt32(pump.setPlan(exact: true, stageDelay: gate ? lead : 0)), 1)
+            vi_io_switch_ready(io, UInt32(ChunkPump.rate))
+        }
+    }
+
+    static let second = 48000 / 512
+
+    /// Gate to Off and back, as the owner did twice: the hand-over is counted apart, nothing as
+    /// the Mac falling behind.
+    static func switchOverCountedApart() {
+        let sim = Sim()
+        sim.run(2 * second)
+        check(sim.io.pointee.fallback_frames == 0 && sim.io.pointee.switch_frames == 0, "steady gate: nothing unfiltered")
+        sim.reconfigure(gate: false)
+        sim.run(2 * second)
+        // The gate's 300 ms delay line, plus the processed audio not yet played when Off's first
+        // chunk opens a gap in the processed layer (the layer holds one range): up to the
+        // cushion (one chunk plus 120 ms). 20032 frames here, 0.42 s; the owner's log had
+        // 0.9 s for two switches off.
+        let off = sim.io.pointee.switch_frames
+        check(off >= UInt64(lead) && off <= UInt64(lead + chunk + 5760),
+              "gate to Off: the gate's 300 ms delay line plays raw as a switch-over (\(off) frames)")
+        check(vi_io_switch_settled(sim.io), "gate to Off: settled once the reader passed it")
+        sim.reconfigure(gate: true)
+        sim.run(2 * second)
+        check(sim.io.pointee.fallback_frames == 0, "a switch-over counted as the Mac falling behind: \(sim.io.pointee.fallback_frames) frames")
+        check(sim.io.pointee.fallback_events == 0, "a switch-over counted as a busy stretch: \(sim.io.pointee.fallback_events)")
+    }
+
+    /// The rebuild itself takes 0.8 s (models loading on the processing thread): the raw mic
+    /// covers it, counted as a switch-over, and the backlog after it too.
+    static func slowSwitchCountedApart() {
+        let sim = Sim()
+        sim.run(2 * second)
+        sim.reconfigure(gate: false, stallBlocks: second * 8 / 10)
+        sim.run(2 * second)
+        sim.reconfigure(gate: true, stallBlocks: second * 8 / 10)
+        sim.run(2 * second)
+        check(sim.io.pointee.switch_frames > UInt64(lead), "slow switch: raw while rebuilding counted as a switch-over (\(sim.io.pointee.switch_frames))")
+        check(sim.io.pointee.fallback_frames == 0, "slow switch counted as the Mac falling behind: \(sim.io.pointee.fallback_frames) frames")
+        check(sim.io.pointee.underruns == 0, "slow switch: dropouts \(sim.io.pointee.underruns)")
+    }
+
+    /// Fail-safe: a switch never hides real lateness. The processing stops for 3 s right after a
+    /// switch: past the grace (1 s beyond the newest mic sample at "ready") it is the Mac.
+    static func lateAfterSwitchStillReported() {
+        let sim = Sim()
+        sim.run(2 * second)
+        sim.reconfigure(gate: false)
+        sim.run(3 * second, processing: false)
+        check(sim.io.pointee.fallback_frames > UInt64(48000), "lateness after a switch hidden: fallback \(sim.io.pointee.fallback_frames)")
+        check(sim.io.pointee.fallback_events == 1, "one busy stretch expected, got \(sim.io.pointee.fallback_events)")
+        check(sim.io.pointee.switch_frames < UInt64(lead + 48000 + 9600), "switch-over window ran past its grace: \(sim.io.pointee.switch_frames)")
+
+        // The window ends where the new stage's output is back, not at the grace: a stall half a
+        // second after a finished switch is the Mac.
+        let again = Sim()
+        again.run(2 * second)
+        again.reconfigure(gate: false)
+        again.run(second * 6 / 10)
+        let switched = again.io.pointee.switch_frames
+        again.run(second / 2, processing: false)
+        again.run(second)
+        check(again.io.pointee.fallback_frames > 0, "a stall 0.6 s after a switch hidden as a switch-over")
+        check(again.io.pointee.switch_frames == switched, "switch-over grew after the switch ended: \(switched) to \(again.io.pointee.switch_frames)")
+    }
+
+    /// Genuine lateness with no switch keeps raising the alarm exactly as before.
+    static func lateWithoutSwitchStillReported() {
+        let sim = Sim()
+        sim.run(2 * second)
+        sim.run(second / 2, processing: false)
+        sim.run(2 * second)
+        check(sim.io.pointee.fallback_frames > 0, "a 0.5 s stall not reported")
+        check(sim.io.pointee.fallback_events == 1, "busy stretches \(sim.io.pointee.fallback_events)")
+        check(sim.io.pointee.switch_frames == 0, "a stall with no switch counted as a switch-over")
     }
 }

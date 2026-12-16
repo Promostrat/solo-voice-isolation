@@ -24,6 +24,18 @@ enum SoloTextTest {
         check(SoloText.credit.contains("ilirhushi/mac-voice-isolator"), "About credit names the upstream project")
         check(SoloText.versionLine("1.6.0") == "Version 1.6.0", "version line")
 
+        // Status wording (owner's choice, 16 Dec 2026, 1.6.1).
+        check(SoloText.readyStatus(mic: "Wireless microphone") == "Ready · Wireless microphone", "grey status")
+        check(SoloText.readyCaption == "Filtering for the meters; no app is using Solo", "grey caption")
+        check(SoloText.listeningStatus(apps: "Raycast listening", mic: "Wireless microphone")
+              == "Raycast listening · Wireless microphone", "green status")
+        check(SoloText.listeningStatus(apps: "Listening", mic: "Wireless microphone") == "Listening · Wireless microphone",
+              "green status, names unknown")
+        check(SoloText.readyInfo.contains("No app is using") && SoloText.readyInfo.contains(SoloText.micHint),
+              "grey status i explains the state and where to pick the mic")
+        check(SoloText.listeningInfo.contains("reading") && SoloText.listeningInfo.contains(SoloText.micHint),
+              "green status i explains who is named")
+
         // The readout splits into the match (left) and the gate (right), as in the mock-up.
         let a = SoloText.readoutParts("Voice match 0.62 · you · gate open")
         check(a.left == "Voice match 0.62 · you" && a.right == "gate open", "speaker gate readout: \(a)")

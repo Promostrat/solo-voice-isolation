@@ -168,6 +168,7 @@ final class RenderModel: SoloModel {
     var warningText: String?
     var isIdle = false
     var isPreviewing = false
+    var listeningText = "Raycast listening"
     var dictationKeyState = DictationKeyState.active
     var lastF18Hold: LastHold?
     var recentlyUnfiltered = false
@@ -304,6 +305,25 @@ enum Fixtures {
         return m
     }
 
+    /// Ready (1.6.1): the panel opened the mic for its meters; filtered, but no app reads Solo.
+    static func ready(version: String) -> RenderModel {
+        let m = listening(version: version)
+        m.isPreviewing = true
+        m.listeningText = "Listening"
+        m.inputLevel = level(dB: -31)
+        m.inputPeakHold = level(dB: -24)
+        m.outputLevel = level(dB: -40)
+        m.voiceMatchReadout = "Voice match: listening… · gate closed"
+        return m
+    }
+
+    /// Two apps read Solo's mic at once (1.6.1).
+    static func twoApps(version: String) -> RenderModel {
+        let m = listening(version: version)
+        m.listeningText = "Raycast and Zoom listening"
+        return m
+    }
+
     /// "Only my voice" set to Off on a trained mic: the pill reads Off, no gate readout.
     static func onlyMyVoiceOff(version: String) -> RenderModel {
         let m = listening(version: version)
@@ -345,7 +365,8 @@ enum Fixtures {
         [("listening", listening(version: version)), ("problem", problem(version: version)),
          ("busy", busy(version: version)), ("off", off(version: version)), ("idle", idle(version: version)),
          ("only-my-voice-off", onlyMyVoiceOff(version: version)), ("untrained-off", untrainedOff(version: version)),
-         ("long-name", longName(version: version)), ("unplugged", unplugged(version: version))]
+         ("long-name", longName(version: version)), ("unplugged", unplugged(version: version)),
+         ("ready", ready(version: version)), ("two-apps", twoApps(version: version))]
     }
 
     /// Settings as normal, and with its problem states (F18 needs Accessibility, a missing

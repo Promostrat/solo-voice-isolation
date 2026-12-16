@@ -71,6 +71,21 @@ enum SoloText {
     /// Where the cleaned voice goes: in the panel's status "i" and in Settings.
     static let micHint = "In Raycast, Zoom, Meet, Teams or Discord, pick \u{201C}\(micName)\u{201D} as your mic."
 
+    // MARK: Status line (owner's choice, 16 Dec 2026, 1.6.1)
+
+    /// Grey: the mic is open only because the panel or Settings shows; filtered, but no app
+    /// receives it.
+    static func readyStatus(mic: String) -> String { "Ready · \(mic)" }
+    static let readyCaption = "Filtering for the meters; no app is using Solo"
+    static let readyInfo = "No app is using \u{201C}\(micName)\u{201D} right now, so the mic is on only for the meters, "
+        + "filtered as an app would hear it. It closes with this panel. "
+        + "Not dictation: this audio isn't kept for the replay report.\n\n" + micHint
+
+    /// Green: `apps` is ListeningApps.status ("Raycast listening", "Listening").
+    static func listeningStatus(apps: String, mic: String) -> String { "\(apps) · \(mic)" }
+    static let listeningInfo = "Named from the apps macOS reports reading \u{201C}\(micName)\u{201D} "
+        + "(\u{201C}Listening\u{201D} alone when it can't say which).\n\n" + micHint
+
     /// Under the replay report's Create button, always in sight (privacy).
     static let replayPrivacy = "The saved audio includes colleagues' voices near you."
 

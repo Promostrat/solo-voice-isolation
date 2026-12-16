@@ -63,6 +63,7 @@ Requirements: macOS 13+, Apple Silicon, Xcode 15+ (or its Command Line Tools wit
 ```bash
 scripts/build.sh     # downloads dependencies once, builds driver + app into ./build
 scripts/install.sh   # installs the driver (asks for your password) and the app
+scripts/install.sh --app-only   # app updates: replaces only the app, no password (driver must be installed)
 ```
 
 Then:

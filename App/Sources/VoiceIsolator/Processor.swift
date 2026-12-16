@@ -283,6 +283,8 @@ final class Processor {
         var backlogSkips = 0
         /// Raw mic frames played while the models were still loading (cold start).
         var startupUnfilteredFrames: UInt64 = 0
+        /// Raw mic frames played while a planned switch rebuilt the stage (1.6.1).
+        var switchUnfilteredFrames: UInt64 = 0
     }
 
     private let io: UnsafeMutablePointer<vi_io>
@@ -558,6 +560,13 @@ final class Processor {
         var plan = FailOpenPlan(failOpen: io.pointee.fail_open, rawLeadSamples: 0, realtime: false)
         var policyChunkMs = 0
         var startupLogged = false
+        // Planned reconfigurations: the raw mic standing in while the stage is rebuilt is a
+        // switch-over, not the Mac falling behind (1.6.1, owner's log 16 Dec).
+        var switchNotes = SwitchOverNotes()
+        func setup(_ o: ProcessingOptions) -> SwitchSetup {
+            SwitchSetup(enabled: o.enabled, noiseFilter: o.removeNoise, isolating: o.onlyMyVoice,
+                        modeTitle: o.isolation.title)
+        }
         var loadEMA = 0.0
         var sessionChunks = 0, sessionSlow = 0
         var sessionLoadSum = 0.0, sessionMaxLoad = 0.0
@@ -593,6 +602,17 @@ final class Processor {
                 // Model loads (up to a second) never run under real-time scheduling: the
                 // kernel would demote the thread. The plan below sets it again.
                 if plan.realtime { _ = vi_thread_set_standard() }
+                // A change mid-session (not the session's first setup, whose raw mic is
+                // counted as models loading): open the switch-over window before the rebuild.
+                let planned = seenOptions != -1
+                if planned {
+                    vi_io_switch_begin(io)
+                    let reason = SwitchOver.reason(from: setup(opts), to: setup(o),
+                                                   trainingChanged: vv != seenVoice || pv != seenProfile)
+                    if let line = switchNotes.begin(reason: reason, frames: io.pointee.switch_frames) {
+                        Diag.note(line)
+                    }
+                }
                 var error: String?
                 if o.enabled, o.removeNoise, held.noise == nil, let m = models {
                     held.noise = ModelCache.loadNoise(m)
@@ -697,6 +717,9 @@ final class Processor {
                 seenVoice = vv
                 seenProfile = pv
                 seenOthers = otv
+                // The new stage is ready: the window closes where its output is back, at the
+                // latest a second past the newest mic sample, so real lateness still shows.
+                if planned { vi_io_switch_ready(io, UInt32(SwitchOver.graceSamples)) }
                 lock.lock()
                 stats.modelError = error ?? (isolating ? isolationError : nil)
                 stats.voiceFilterDown = isolating && stage == nil
@@ -779,6 +802,10 @@ final class Processor {
                 }
             }
 
+            if vi_io_switch_settled(io), let line = switchNotes.settled(frames: io.pointee.switch_frames) {
+                Diag.note(line)
+            }
+
             let gate = stage?.gate
             let gOut = gateOut + (gate?.samplesOut ?? 0)
             let gOpen = gateOpen + (gate?.samplesOpen ?? 0)
@@ -797,6 +824,7 @@ final class Processor {
             stats.otherCompareWindows = compareWindows + (gate?.otherCompareWindows ?? 0)
             stats.backlogSkips = pump.skips
             stats.startupUnfilteredFrames = io.pointee.startup_frames
+            stats.switchUnfilteredFrames = io.pointee.switch_frames
             lock.unlock()
         }
     }

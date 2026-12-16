@@ -30,6 +30,8 @@ protocol SoloModel: ObservableObject {
     var warningText: String? { get }
     var isIdle: Bool { get }
     var isPreviewing: Bool { get }
+    /// The apps reading Solo's mic, for the green status ("Raycast listening", "Listening").
+    var listeningText: String { get }
     var dictationKeyState: DictationKeyState { get }
     var lastF18Hold: LastHold? { get }
     var recentlyUnfiltered: Bool { get }

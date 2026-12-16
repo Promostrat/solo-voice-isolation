@@ -105,7 +105,8 @@ final class AudioPipeline {
     var underruns: UInt32 { io.pointee.underruns }
     var overflows: UInt32 { io.pointee.overflows }
     /// Audio the virtual mic got from the raw mic because processing was late (48 kHz
-    /// frames), and in how many stretches (fail-open, 1.3.2).
+    /// frames), and in how many stretches (fail-open, 1.3.2). Not the models loading at the start
+    /// nor a planned switch-over (1.6.1): those are counted apart and never mean a busy Mac.
     var unfilteredFrames: UInt64 { io.pointee.fallback_frames }
     var unfilteredStretches: UInt32 { io.pointee.fallback_events }
     /// Whether the raw mic stands in for late processing with the current settings.
