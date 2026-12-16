@@ -18,6 +18,7 @@ enum FailOpenTest {
     static func main() {
         plans()
         notes()
+        switchOvers()
         if failures > 0 {
             print("fail_open_test: \(failures) failure(s)")
             exit(1)
@@ -64,5 +65,46 @@ enum FailOpenTest {
         check(UnfilteredNotes.extras(startupFrames: 0, skips: 0) == "", "extras: nothing")
         check(UnfilteredNotes.extras(startupFrames: 48000 * 8 / 10, skips: 2) == ", unfiltered while models loaded 0.8 s, backlog skips 2",
               "extras: \(UnfilteredNotes.extras(startupFrames: 48000 * 8 / 10, skips: 2))")
+    }
+
+    /// 1.6.1: raw mic during a planned switch is logged as a switch-over with its reason, never
+    /// as "processing fell behind" (owner's log, 16 Dec 10:39).
+    static func switchOvers() {
+        let gate = SwitchSetup(enabled: true, noiseFilter: false, isolating: true, modeTitle: "Speaker gate")
+        var off = gate
+        off.enabled = false
+        check(SwitchOver.reason(from: gate, to: off, trainingChanged: false) == "while Solo switched off", "Solo off")
+        check(SwitchOver.reason(from: off, to: gate, trainingChanged: false) == "while the Speaker gate started", "Solo on with the gate")
+        var plainOn = off
+        plainOn.enabled = true
+        plainOn.isolating = false
+        check(SwitchOver.reason(from: off, to: plainOn, trainingChanged: false) == "while Solo switched on", "Solo on, nothing isolating")
+        check(SwitchOver.reason(from: gate, to: plainOn, trainingChanged: false) == "while Only my voice switched off", "Only my voice off")
+        check(SwitchOver.reason(from: plainOn, to: gate, trainingChanged: false) == "while the Speaker gate started", "Only my voice on")
+        var level = gate
+        level.modeTitle = "Level gate"
+        check(SwitchOver.reason(from: gate, to: level, trainingChanged: false) == "while the Level gate started", "mode change")
+        var noisy = gate
+        noisy.noiseFilter = true
+        check(SwitchOver.reason(from: gate, to: noisy, trainingChanged: false) == "while the noise filter switched on", "noise on")
+        check(SwitchOver.reason(from: noisy, to: gate, trainingChanged: false) == "while the noise filter switched off", "noise off")
+        check(SwitchOver.reason(from: gate, to: gate, trainingChanged: true) == "while your voice training loaded", "training")
+        check(SwitchOver.reason(from: gate, to: gate, trainingChanged: false) == "while settings changed", "other")
+
+        var n = SwitchOverNotes()
+        check(n.settled(frames: 0) == nil, "nothing pending: no line")
+        _ = n.begin(reason: "while Solo switched off", frames: 100)
+        check(n.settled(frames: 100) == nil, "a switch with no raw stand-in: no line")
+        check(n.settled(frames: 100 + 48000) == nil, "already settled: nothing more")
+        _ = n.begin(reason: "while the Speaker gate started", frames: 1000)
+        let line = n.settled(frames: 1000 + 48000 * 8 / 10)
+        check(line == "switch-over: 0.8 s passed unfiltered (raw mic) while the Speaker gate started", "line: \(line ?? "nil")")
+        // A second switch before the first settled: the first is logged with what it had.
+        _ = n.begin(reason: "while Solo switched off", frames: 0)
+        let flushed = n.begin(reason: "while the Speaker gate started", frames: 48000 * 3 / 10)
+        check(flushed == "switch-over: 0.3 s passed unfiltered (raw mic) while Solo switched off", "flushed: \(flushed ?? "nil")")
+        check(n.settled(frames: 48000 * 3 / 10) == nil, "second switch had none")
+        check(UnfilteredNotes.extras(startupFrames: 0, switchFrames: 48000 * 4 / 10, skips: 0) == ", unfiltered during switch-overs 0.4 s",
+              "extras with switch-overs: \(UnfilteredNotes.extras(startupFrames: 0, switchFrames: 48000 * 4 / 10, skips: 0))")
     }
 }

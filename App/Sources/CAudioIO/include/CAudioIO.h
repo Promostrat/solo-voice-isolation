@@ -96,6 +96,7 @@ typedef struct vi_io {
     uint32_t fallback_events;  // stretches of those
     uint64_t model_lost;       // 48 kHz samples the processing thread never got (its ring was full)
     uint64_t startup_frames;   // raw frames played before the first processed audio (models loading)
+    uint64_t switch_frames;    // raw frames played while a planned reconfiguration ran (1.6.1)
     uint32_t feed_seq;         // odd while vi_io_feed runs (lets vi_io_model_resync read a consistent position)
     bool primed;
     uint64_t mic_base;         // in_ring's total written at the last reset (vi_io_mic_captured)
@@ -156,6 +157,19 @@ uint64_t vi_io_model_resync(vi_io *io);
 /// the reader has already passed are dropped (too late); positions must not go backwards.
 /// Skipping ahead leaves a gap the raw layer covers. Returns how many were stored.
 size_t vi_io_write_processed(vi_io *io, uint64_t pos, const float *x, size_t n);
+
+/// Planned reconfiguration (1.6.1): Solo, Only my voice, the mode, the noise filter or the
+/// training changed, and the processing thread rebuilds its stage. Raw mic that stands in from
+/// here until the new stage's output is back is counted in switch_frames, not fallback_frames:
+/// it is the switch, not a busy Mac. Processing thread only, in this order:
+///   vi_io_switch_begin  before the rebuild (the window opens at the processed end);
+///   vi_io_switch_ready  once the new stage is ready: the window closes at the start of its
+///                       first stored output, at the latest `grace` samples past the raw
+///                       position of the newest mic sample (so lateness after it is reported);
+///   vi_io_switch_settled whether the reader has played past the window (time to log it).
+void vi_io_switch_begin(vi_io *io);
+void vi_io_switch_ready(vi_io *io, uint32_t grace);
+bool vi_io_switch_settled(vi_io *io);
 
 /// Output side: the next `frames` samples for the virtual mic (realtime safe).
 void vi_output_pull(vi_io *io, float *out, uint32_t frames);

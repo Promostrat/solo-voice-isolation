@@ -157,8 +157,13 @@ struct vi_timeline {
     // Set by the processing thread, read by the feeder.
     _Atomic uint32_t raw_lead;
     _Atomic float raw_gain;
+    // Switch-over window [switch_from, switch_until) (1.6.1): set by the processing thread,
+    // read by the reader. switch_closing: processing thread only.
+    _Atomic uint64_t switch_from, switch_until;
+    bool switch_closing;
     // Reader-only state.
     int on_raw;                 // playing the raw layer
+    int in_late;                // playing raw because processing is late (a busy stretch)
     int fade_left;              // samples left of the current crossfade
     float fade_from;            // raw gain at the start of a fade into raw
     float ep, er;               // smoothed power of processed and raw (gain estimate)
@@ -201,7 +206,11 @@ static void timeline_reset(vi_timeline *t)
     atomic_store(&t->raw_end, 0);
     atomic_store(&t->head, 0);
     atomic_store(&t->read_pos, 0);
+    atomic_store(&t->switch_from, 0);
+    atomic_store(&t->switch_until, 0);
+    t->switch_closing = false;
     t->on_raw = 0;
+    t->in_late = 0;
     t->fade_left = 0;
     t->fade_from = 1.f;
     t->ep = 0;
@@ -224,7 +233,7 @@ static void layer_copy(vi_timeline *t, float *layer, uint64_t pos, const float *
 /// were stored. Positions before `end` or already read are dropped; a start past `end` moves
 /// `from` (a gap); writes stop at read_pos + capacity.
 static size_t layer_write(vi_timeline *t, float *layer, _Atomic uint64_t *from, _Atomic uint64_t *end,
-                          uint64_t pos, const float *x, size_t n, float gain)
+                          uint64_t pos, const float *x, size_t n, float gain, uint64_t *stored_at)
 {
     uint64_t e = atomic_load_explicit(end, memory_order_relaxed);
     uint64_t r = atomic_load_explicit(&t->read_pos, memory_order_acquire);
@@ -243,6 +252,9 @@ static size_t layer_write(vi_timeline *t, float *layer, _Atomic uint64_t *from, 
     }
     layer_copy(t, layer, lo, x + (lo - pos), (size_t)(hi - lo), gain);
     atomic_store_explicit(end, hi, memory_order_release);
+    if (stored_at) {
+        *stored_at = lo;
+    }
     return (size_t)(hi - lo);
 }
 
@@ -329,6 +341,7 @@ void vi_io_reset(vi_io *io)
     io->fallback_events = 0;
     io->model_lost = 0;
     io->startup_frames = 0;
+    io->switch_frames = 0;
     io->primed = false;
     io->mic_base = atomic_load_explicit(&io->in_ring->write_pos, memory_order_acquire);
 }
@@ -396,7 +409,7 @@ void vi_io_feed(vi_io *io, const float *x, size_t n)
         }
         atomic_store_explicit(&t->raw_end, lead < t->cap ? lead : t->cap, memory_order_release);
     }
-    layer_write(t, t->raw, &t->raw_from, &t->raw_end, h + lead, x, n, gain);
+    layer_write(t, t->raw, &t->raw_from, &t->raw_end, h + lead, x, n, gain, NULL);
     size_t queued = vi_ring_write(io->model_ring, x, n);
     if (queued < n) {
         __atomic_add_fetch(&io->model_lost, (uint64_t)(n - queued), __ATOMIC_RELEASE);
@@ -429,7 +442,45 @@ uint64_t vi_io_model_resync(vi_io *io)
 size_t vi_io_write_processed(vi_io *io, uint64_t pos, const float *x, size_t n)
 {
     vi_timeline *t = io->tl;
-    return layer_write(t, t->proc, &t->proc_from, &t->proc_end, pos, x, n, 1.f);
+    uint64_t at = 0;
+    size_t stored = layer_write(t, t->proc, &t->proc_from, &t->proc_end, pos, x, n, 1.f, &at);
+    if (stored > 0 && t->switch_closing) {
+        // The new stage's output is back: the switch-over ends where it starts.
+        t->switch_closing = false;
+        if (at < atomic_load_explicit(&t->switch_until, memory_order_relaxed)) {
+            atomic_store_explicit(&t->switch_until, at, memory_order_release);
+        }
+    }
+    return stored;
+}
+
+// Switch-over window (1.6.1). From the reader's position at the start of the rebuild: a gap
+// in the processed layer (gate to Off) also drops the processed audio not yet played, so the
+// raw mic stands in from there. Only the processing thread writes these.
+void vi_io_switch_begin(vi_io *io)
+{
+    vi_timeline *t = io->tl;
+    const uint64_t r = atomic_load_explicit(&t->read_pos, memory_order_acquire);
+    atomic_store_explicit(&t->switch_from, r, memory_order_relaxed);
+    atomic_store_explicit(&t->switch_until, UINT64_MAX, memory_order_release);
+    t->switch_closing = true;
+}
+
+void vi_io_switch_ready(vi_io *io, uint32_t grace)
+{
+    vi_timeline *t = io->tl;
+    const uint64_t h = atomic_load_explicit(&t->head, memory_order_acquire);
+    const uint64_t cap = h + atomic_load_explicit(&t->raw_lead, memory_order_relaxed) + grace;
+    if (cap < atomic_load_explicit(&t->switch_until, memory_order_relaxed)) {
+        atomic_store_explicit(&t->switch_until, cap, memory_order_release);
+    }
+}
+
+bool vi_io_switch_settled(vi_io *io)
+{
+    vi_timeline *t = io->tl;
+    const uint64_t until = atomic_load_explicit(&t->switch_until, memory_order_acquire);
+    return until != UINT64_MAX && atomic_load_explicit(&t->read_pos, memory_order_acquire) >= until;
 }
 
 static bool layer_has(uint64_t p, uint64_t from, uint64_t end)
@@ -447,6 +498,9 @@ void vi_output_pull(vi_io *io, float *out, uint32_t frames)
     uint64_t r = atomic_load_explicit(&t->read_pos, memory_order_relaxed);
     const uint64_t pe = atomic_load_explicit(&t->proc_end, memory_order_acquire);
     const uint64_t pf = atomic_load_explicit(&t->proc_from, memory_order_acquire);
+    // Switch-over window: until before from, so a new window's start is seen with its end.
+    const uint64_t su = atomic_load_explicit(&t->switch_until, memory_order_acquire);
+    const uint64_t sf = atomic_load_explicit(&t->switch_from, memory_order_relaxed);
     uint64_t re = 0, rf = 0;
     if (fail_open) {
         re = atomic_load_explicit(&t->raw_end, memory_order_acquire);
@@ -489,6 +543,7 @@ void vi_output_pull(vi_io *io, float *out, uint32_t frames)
             if (hp) {
                 v = t->proc[p & t->mask];
                 const float raw = hr ? t->raw[p & t->mask] : 0.f;
+                t->in_late = 0;
                 if (t->on_raw) {
                     // Back to processed audio: fade the raw mic out over 5 ms.
                     t->on_raw = 0;
@@ -516,9 +571,6 @@ void vi_output_pull(vi_io *io, float *out, uint32_t frames)
                     t->on_raw = 1;
                     t->fade_left = VI_FADE;
                     t->fade_from = t->er > 1e-9f ? fminf(1.f, sqrtf(t->ep / t->er)) : 1.f;
-                    if (pe != 0) {
-                        __atomic_add_fetch(&io->fallback_events, 1, __ATOMIC_RELAXED);
-                    }
                 }
                 float g = 1.f;
                 if (t->fade_left > 0) {
@@ -526,9 +578,22 @@ void vi_output_pull(vi_io *io, float *out, uint32_t frames)
                     t->fade_left--;
                 }
                 v = raw * g;
-                // Before any processed audio exists the models are still loading: counted
-                // apart, so it isn't reported as the Mac being too busy.
-                __atomic_add_fetch(pe == 0 ? &io->startup_frames : &io->fallback_frames, 1, __ATOMIC_RELAXED);
+                // Before any processed audio exists the models are still loading, and during a
+                // planned switch-over the stage is being rebuilt: both counted apart, so they
+                // aren't reported as the Mac being too busy.
+                if (pe == 0) {
+                    t->in_late = 0;
+                    __atomic_add_fetch(&io->startup_frames, 1, __ATOMIC_RELAXED);
+                } else if (p >= sf && p < su) {
+                    t->in_late = 0;
+                    __atomic_add_fetch(&io->switch_frames, 1, __ATOMIC_RELAXED);
+                } else {
+                    if (!t->in_late) {
+                        t->in_late = 1;
+                        __atomic_add_fetch(&io->fallback_events, 1, __ATOMIC_RELAXED);
+                    }
+                    __atomic_add_fetch(&io->fallback_frames, 1, __ATOMIC_RELAXED);
+                }
             } else {
                 // Nothing to play: a real dropout. Wait for a fresh cushion.
                 io->primed = false;

@@ -70,11 +70,12 @@ struct UnfilteredNotes {
                       seconds, stretches, stretches == 1 ? "" : "es")
     }
 
-    /// ", unfiltered while models loaded 0.8 s, backlog skips 2" (only the parts that happened),
-    /// after `summary` in the session summary.
-    static func extras(startupFrames: UInt64, skips: Int) -> String {
+    /// ", unfiltered while models loaded 0.8 s, unfiltered during switch-overs 0.4 s, backlog
+    /// skips 2" (only the parts that happened), after `summary` in the session summary.
+    static func extras(startupFrames: UInt64, switchFrames: UInt64 = 0, skips: Int) -> String {
         var s = ""
         if startupFrames > 0 { s += String(format: ", unfiltered while models loaded %.1f s", Double(startupFrames) / rate) }
+        if switchFrames > 0 { s += String(format: ", unfiltered during switch-overs %.1f s", Double(switchFrames) / rate) }
         if skips > 0 { s += ", backlog skips \(skips)" }
         return s
     }
@@ -82,5 +83,62 @@ struct UnfilteredNotes {
     /// "unfiltered under load 1.2 s" for the session summary.
     static func summary(frames: UInt64) -> String {
         String(format: "unfiltered under load %.1f s", Double(frames) / rate)
+    }
+}
+
+/// What runs, as far as a switch-over's reason goes (1.6.1).
+struct SwitchSetup: Equatable {
+    var enabled: Bool
+    var noiseFilter: Bool
+    /// "Only my voice" is on (with a voice trained).
+    var isolating: Bool
+    /// The "Only my voice" mode's title ("Speaker gate").
+    var modeTitle: String
+}
+
+/// A planned reconfiguration (Solo, Only my voice, its mode, the noise filter or the training
+/// changed): the processing thread rebuilds its stage and the raw mic stands in meanwhile
+/// (CAudioIO's switch-over window). That is the switch, not a busy Mac, so it is logged as
+/// such and never raises the "Mac busy" caption or the too-busy warning (owner's log, 16 Dec).
+enum SwitchOver {
+    /// How far past the newest mic sample at "ready" the window may run at most (1 s), so a
+    /// Mac that is really behind after a switch is still reported.
+    static let graceSamples = 48000
+
+    /// "while Solo switched off", "while the Speaker gate started", ...
+    static func reason(from old: SwitchSetup, to new: SwitchSetup, trainingChanged: Bool) -> String {
+        if old.enabled, !new.enabled { return "while Solo switched off" }
+        if new.enabled, new.isolating, !old.enabled || !old.isolating || old.modeTitle != new.modeTitle {
+            return "while the \(new.modeTitle) started"
+        }
+        if !old.enabled, new.enabled { return "while Solo switched on" }
+        if new.enabled, old.isolating, !new.isolating { return "while Only my voice switched off" }
+        if new.enabled, old.noiseFilter != new.noiseFilter {
+            return "while the noise filter switched \(new.noiseFilter ? "on" : "off")"
+        }
+        if trainingChanged { return "while your voice training loaded" }
+        return "while settings changed"
+    }
+}
+
+/// The switch-over log line: one per switch, once the reader has played past it, only if the
+/// raw mic stood in (processing thread).
+struct SwitchOverNotes {
+    private var pending: (reason: String, frames: UInt64)?
+
+    /// A switch starts; returns the previous switch's line if it hadn't been logged yet.
+    mutating func begin(reason: String, frames: UInt64) -> String? {
+        let previous = settled(frames: frames)
+        pending = (reason, frames)
+        return previous
+    }
+
+    /// The switch-over window has been played: its line, or nil if nothing stood in.
+    mutating func settled(frames: UInt64) -> String? {
+        guard let p = pending else { return nil }
+        pending = nil
+        guard frames > p.frames else { return nil }
+        return String(format: "switch-over: %.1f s passed unfiltered (raw mic) %@",
+                      Double(frames - p.frames) / UnfilteredNotes.rate, p.reason)
     }
 }

@@ -454,7 +454,7 @@ final class AppController: ObservableObject {
             let kind = sessionHadListener ? ""
                 : sessionPrewarmed ? ", F18 warm-up only: no app listened, audio not kept for the replay report"
                 : ", preview only: no app listened, audio not kept for the replay report"
-            Diag.note("session ended (\(reason)\(kind)): \(String(format: "%.1f", seconds)) s on \(activeInputName), first audio after \(s.firstAudioMs.map { "\($0) ms" } ?? "never"), load avg \(avg)% worst \(Int(s.maxChunkLoad * 100))%, slow chunks \(s.slowChunks), dropouts \(pipeline.underruns), \(UnfilteredNotes.summary(frames: pipeline.unfilteredFrames))\(UnfilteredNotes.extras(startupFrames: s.startupUnfilteredFrames, skips: s.backlogSkips)), overflows \(pipeline.overflows), only my voice \(mode)\(gate)\(Self.otherVoiceSummary(s)), mic peak \(peak), clipped \(clip)")
+            Diag.note("session ended (\(reason)\(kind)): \(String(format: "%.1f", seconds)) s on \(activeInputName), first audio after \(s.firstAudioMs.map { "\($0) ms" } ?? "never"), load avg \(avg)% worst \(Int(s.maxChunkLoad * 100))%, slow chunks \(s.slowChunks), dropouts \(pipeline.underruns), \(UnfilteredNotes.summary(frames: pipeline.unfilteredFrames))\(UnfilteredNotes.extras(startupFrames: s.startupUnfilteredFrames, switchFrames: s.switchUnfilteredFrames, skips: s.backlogSkips)), overflows \(pipeline.overflows), only my voice \(mode)\(gate)\(Self.otherVoiceSummary(s)), mic peak \(peak), clipped \(clip)")
         }
         sessionMaxPeak = 0
         sessionClipTicks = 0
