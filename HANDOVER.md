@@ -1,21 +1,22 @@
 # Solo - Voice Isolation Utility (Promostrat fork of mac-voice-isolator): handover
 
-Last audited: v1.6.0 · 2026-12-15 · Solo rebrand session (Claude Opus 5.5, MacBook Pro)
+Last audited: v1.6.1 · 2026-12-16 · Solo rebrand session (Claude Opus 5.5, MacBook Pro)
 
 ## Start here
 - **What this is:** Caleb's fork of `ilirhushi/mac-voice-isolator`, renamed **Solo** in 1.6.0: a menu bar app plus
   CoreAudio virtual mic ("Solo Microphone (Isolated)") that removes other voices (VoxLock / voice gates trained on
   his voice) and noise (DPDFNet) locally. Purpose: clean input for Raycast Dictation in a shared office.
-- **State right now (15 Dec, 23:13):** **Solo 1.6.0 installed** on the MacBook Pro (`/Applications/Solo.app`, old
-  app removed, driver reinstalled, "Solo Microphone (Isolated)" present). Log after launch: training and both other
-  voices carried over, F18 hold on (Accessibility kept), launch at login re-registered at the new location. At
-  install the Hollyland was not connected, so the app is on the MacBook mic with the red "not trained" warning.
-  - **Still to check with Caleb:** Raycast shows "Solo Microphone (Isolated)" (re-pick if not); the real panel and
-    menu bar icon look like the renders (his eyes or screenshot only); a dictation on the Hollyland works.
-  - **Not pushed:** 13 commits ahead of origin; GitHub SSH said "Permission denied (publickey)" (1Password locked
-    or key not loaded); Caleb said leave it for now. Push at the next session.
-  - Installing from a session (no terminal): sudo needs a `sudo` shim on PATH that runs `/usr/bin/sudo -A` plus
-    `SUDO_ASKPASS` reading the password file; plain `sudo -S` or `SUDO_ASKPASS` alone fail.
+- **State right now (16 Dec, 11:34):** **Solo 1.6.1 installed** on the MacBook Pro and in daily use (1.6.0 rebrand
+  installed 15 Dec 23:13; Caleb confirmed Raycast on "Solo Microphone (Isolated)" and said the real panel "looks epic").
+  1.6.1: switching Solo, Only my voice, its mode or the noise filter no longer shows a false "Mac busy" (counted as a
+  switch-over); status reads "Ready · mic" (grey, meters only) or "Raycast listening · mic" (names the reading apps);
+  `scripts/install.sh --app-only` updates just the app with no password (it always rebuilds and checks VERSION).
+  - **Colleagues:** both in use: nearby colleague (fair) and the desk colleague's new 16 Dec recording (good, 0.65).
+    Offline test (held-out halves of the training clips, shipped gate code): the desk colleague leaks ~0.8 s per 35 s
+    whether trained or not (all at phrase starts, on loudness before any voice match; his best match 0.34 vs threshold
+    0.43); training him costs the owner nothing (no vetoes, first-word loss unchanged). Continual learning: tested
+    15 Dec, not worth building.
+  - Installing with the driver from a session needs a `sudo -A` shim plus `SUDO_ASKPASS` (see project memory).
   - His settings carried from 1.5.0: Hollyland gain 5, mono, NC off; training "fair", threshold 0.43; one colleague
     in use as an other voice, the desk colleague's recording poor and unused (names only in the app's local data).
   - **F18 tail-saver** and gate settings as in 1.5.0 (onset 9 dB, veto margin -0.05, lapse after 2 vetoed windows,
@@ -29,8 +30,7 @@ Last audited: v1.6.0 · 2026-12-15 · Solo rebrand session (Claude Opus 5.5, Mac
   Name clash check: GitHub app brumm/Solo shares the name; Caleb kept Solo.
 - **Permissions in force (Caleb, 15 Dec; lapse once Solo is installed and checked):** never quit or replace the installed app while Raycast's dictation indicator shows; builders never show
   windows or menu bar items on screen (off-screen renders via `--render-ui <dir>` only).
-- **Waiting on Caleb:** his look at the real panel and Raycast's mic; unlocking GitHub SSH for the push. Optional: re-record the desk
-  colleague; whether to add "Off" to the "Only my voice" row on an untrained mic (today only training, switching
+- **Waiting on Caleb:** nothing required. Optional: whether to add "Off" to the "Only my voice" row on an untrained mic (today only training, switching
   mics or turning Solo off clears the red warning there).
 
 ## The brief (current)
@@ -53,6 +53,7 @@ Last audited: v1.6.0 · 2026-12-15 · Solo rebrand session (Claude Opus 5.5, Mac
 
 ## Roadmap
 ### Built
+- No false Mac busy on switch-overs, status names the listening app, install --app-only (v1.6.1)
 - Solo rebrand: names, vector icon, menu bar glyph, native panel and Settings, installer Raycast guard, login-item move, off-screen renders (v1.6.0)
 - Other voices to reject (train or import), onset 9 dB, first-match and confirmation-lapse rules, gate-level
   tests (v1.5.0)
@@ -70,7 +71,7 @@ Last audited: v1.6.0 · 2026-12-15 · Solo rebrand session (Claude Opus 5.5, Mac
 - App fixes, listed in `docs/fork/CHANGES.md`: warm models with 1 h idle drop, 4 VoxLock threads, +40 ms cushion,
   loud warnings, idle-CPU fix (31% to 0.1%), menu bar icon size, local diagnostics log, Developer ID signing option (v1.1.1)
 ### In progress
-- Solo 1.6.0: installed 15 Dec; Caleb's on-screen check and the GitHub push remain
+- nothing
 ### Blocked
 - Real-voice validation — needs Caleb's enrolment and office use — since 2026-12-10
 ### Still to build
@@ -130,16 +131,15 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 - If Solo Microphone (Isolated) becomes the system default input, pick the Hollyland explicitly in the app.
 
 ## Recent sessions
+- 2026-12-16 (1.6.0 -> 1.6.1): Caleb's feedback: false Mac busy on toggle fixed, status wording (his pick, with app
+  names), desk colleague leak test; Tier A review + one fix round; installed app-only.
 - 2026-12-15 (evening, 1.5.0 -> 1.6.0): Solo rebrand. Name clash check; two builders in parallel (names/icons/installer,
   panel/Settings); Tier A and chunk reviews, one fix round incl. Caleb's one-row "Only my voice"; whole-branch review GO.
   Installed 23:13 (third password try; sudo shim needed). Push blocked by SSH key.
 - 2026-12-15 (afternoon, 1.4.0 → 1.5.0): F18 tail-saver (three live iterations to find a reliable dictation signal);
   colleague cohort with four offline experiments on his real audio (onset, continual learning: not worth it, first
   match, overlap, turn-taking); two adversarial reviews with fix rounds; installed with both colleagues imported.
-- 2026-12-15 (office, v1.3.1 → 1.3.2): gain and retraining; colleague cohort test (not worth building); mic wakes with
-  the panel (1.3.1); load resilience with two adversarial reviews (1 Critical fixed); silent-dictation bug found by a
-  reader log and fixed in two steps; 1.3.2 installed and checked live (wake in 0.15 s, 0 dropouts).
 
 ## Open questions
-- For Caleb: re-record the desk colleague? Add "Off" to the "Only my voice" row on an untrained mic?
+- For Caleb: add "Off" to the "Only my voice" row on an untrained mic?
 - For Caleb: keep the mic open while the app runs (no start clipping, orange dot always on)? Default: no.
