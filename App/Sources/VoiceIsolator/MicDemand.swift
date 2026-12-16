@@ -34,12 +34,29 @@ struct MicDemand: Equatable {
     /// the training window isn't open.
     var previewOnly: Bool { previewOpen && !appListening && !enrollmentWindowOpen }
 
-    /// Drivers from before the listener count can't report it (`users` nil): the mic then
-    /// stays open as before. No virtual mic means nobody can be listening.
+    /// When neither the driver nor macOS can say how many apps listen (`users` nil): the mic
+    /// then stays open as before. No virtual mic means nobody can be listening.
     static func appListening(virtualMicPresent: Bool, users: Int?) -> Bool {
         guard virtualMicPresent else { return false }
         guard let users else { return true }
         return users > 0
+    }
+}
+
+/// Where the count of apps listening to the virtual mic comes from. Pure: the app reads the
+/// driver's count and macOS's list of reading processes and passes them in.
+/// macOS's list (macOS 14+) wins whenever it is known: the driver's count can go stale (a
+/// phantom listener) and, since 1.6.2, is not required at all (it read back empty after an
+/// app-only install, which kept the real mic open for hours). Only when neither can say is the
+/// count unknown (nil), which keeps the mic open (`MicDemand.appListening`).
+enum VirtualMicReaders {
+    enum Source: Equatable { case macOS, driver, unknown }
+
+    static func decide(driverCount: Int?, macOSPids: [Int32]?)
+        -> (count: Int?, pids: [Int32]?, source: Source) {
+        if let macOSPids { return (macOSPids.count, macOSPids, .macOS) }
+        if let driverCount { return (driverCount, nil, .driver) }
+        return (nil, nil, .unknown)
     }
 }
 

@@ -21,6 +21,7 @@ enum MicDemandTest {
         rawBlockRule()
         previewHold()
         listeningApps()
+        readerSource()
         if failures > 0 {
             print("mic_demand_test: \(failures) failure(s)")
             exit(1)
@@ -132,6 +133,31 @@ enum MicDemandTest {
         // Empty names count as unknown.
         check(ListeningApps.status(pids: [5], name: { _ in "" }) == "Listening", "empty name")
         listeningNamesRetry()
+    }
+
+    /// 1.6.2: the driver's count can read back empty (seen after an app-only install, the
+    /// driver's device removed and re-added without an audio restart). macOS's list of reading
+    /// apps is then used on its own; only when neither can say is the count unknown (mic stays open).
+    static func readerSource() {
+        let both = VirtualMicReaders.decide(driverCount: 2, macOSPids: [101])
+        check(both.count == 1 && both.pids == [101] && both.source == .macOS,
+              "both known: macOS's list wins (\(both))")
+        let driverOnly = VirtualMicReaders.decide(driverCount: 1, macOSPids: nil)
+        check(driverOnly.count == 1 && driverOnly.pids == nil && driverOnly.source == .driver,
+              "driver only: its count, no pids (\(driverOnly))")
+        let macOSOnly = VirtualMicReaders.decide(driverCount: nil, macOSPids: [101, 202])
+        check(macOSOnly.count == 2 && macOSOnly.pids == [101, 202] && macOSOnly.source == .macOS,
+              "driver count unavailable: macOS's list used (\(macOSOnly))")
+        let nobodyMacOSOnly = VirtualMicReaders.decide(driverCount: nil, macOSPids: [])
+        check(nobodyMacOSOnly.count == 0 && nobodyMacOSOnly.source == .macOS,
+              "driver count unavailable, macOS sees nobody: 0, so the mic can close (\(nobodyMacOSOnly))")
+        check(!MicDemand.appListening(virtualMicPresent: true, users: nobodyMacOSOnly.count),
+              "macOS sees nobody: no app listening")
+        let neither = VirtualMicReaders.decide(driverCount: nil, macOSPids: nil)
+        check(neither.count == nil && neither.pids == nil && neither.source == .unknown,
+              "neither can say: unknown (\(neither))")
+        check(MicDemand.appListening(virtualMicPresent: true, users: neither.count),
+              "neither can say: mic stays open (fail-safe)")
     }
 
     /// Review m5: a reading process macOS can't name yet (an app just launching) isn't cached as
