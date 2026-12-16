@@ -90,7 +90,7 @@ struct UnfilteredNotes {
 struct SwitchSetup: Equatable {
     var enabled: Bool
     var noiseFilter: Bool
-    /// "Only my voice" is on (with a voice trained).
+    /// "Only my voice": the setting (SwitchOver.opensWindow), or its stage running (reason).
     var isolating: Bool
     /// The "Only my voice" mode's title ("Speaker gate").
     var modeTitle: String
@@ -105,7 +105,22 @@ enum SwitchOver {
     /// Mac that is really behind after a switch is still reported.
     static let graceSamples = 48000
 
+    /// Whether a settings change opens a switch-over window (review m1): only when something
+    /// the raw mic stands in for actually changes: Solo on or off, the noise filter or Only my
+    /// voice while Solo is on, or the stage (`stageChanges`: rebuilt or dropped; the fail-open
+    /// plan and the raw lead follow from these). A change that rebuilds nothing (the gain, the
+    /// latency, the other-voices list) opens none, so lateness going on then stays reported.
+    /// `isolating` here is the Only my voice setting; the mode counts through `stageChanges`.
+    /// (The window itself is capped at CAudioIO's VI_SWITCH_MAX_SAMPLES, 3 s.)
+    static func opensWindow(from old: SwitchSetup, to new: SwitchSetup, stageChanges: Bool) -> Bool {
+        if old.enabled != new.enabled || stageChanges { return true }
+        guard new.enabled else { return false }
+        return old.noiseFilter != new.noiseFilter || old.isolating != new.isolating
+    }
+
     /// "while Solo switched off", "while the Speaker gate started", ...
+    /// `isolating`: an Only my voice stage actually runs (a gate started, not just the setting
+    /// on), so a switch with no voice trained never says a gate started (review m6).
     static func reason(from old: SwitchSetup, to new: SwitchSetup, trainingChanged: Bool) -> String {
         if old.enabled, !new.enabled { return "while Solo switched off" }
         if new.enabled, new.isolating, !old.enabled || !old.isolating || old.modeTitle != new.modeTitle {

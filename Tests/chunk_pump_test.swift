@@ -2,7 +2,8 @@
 // with the real queue and timeline (CAudioIO.c) and a fake, slow stage; no audio devices:
 //   clang -c -std=c11 -I App/Sources/CAudioIO/include App/Sources/CAudioIO/CAudioIO.c -o /tmp/caudioio.o
 //   swiftc -parse-as-library -import-objc-header App/Sources/CAudioIO/include/CAudioIO.h \
-//     App/Sources/VoiceIsolator/ChunkPump.swift Tests/chunk_pump_test.swift /tmp/caudioio.o \
+//     App/Sources/VoiceIsolator/ChunkPump.swift App/Sources/VoiceIsolator/FailOpen.swift \
+//     Tests/chunk_pump_test.swift /tmp/caudioio.o \
 //     -framework AudioToolbox -o /tmp/chunk_pump_test && /tmp/chunk_pump_test
 // The mic signal is a ramp: sample i has the value i, so each chunk says where it came from.
 import Foundation
@@ -56,6 +57,12 @@ enum ChunkPumpTest {
         slowSwitchCountedApart()
         lateAfterSwitchStillReported()
         lateWithoutSwitchStillReported()
+        graceCoversSlowFirstChunk()
+        separateStallsCountedApart()
+        lateAgainAfterSwitchIsNewStretch()
+        stuckRebuildCapped()
+        repeatedTogglesCapped()
+        noRebuildChangeWhileLate()
         if failures > 0 {
             print("chunk_pump_test: \(failures) failure(s)")
             exit(1)
@@ -311,5 +318,97 @@ enum ChunkPumpTest {
         check(sim.io.pointee.fallback_frames > 0, "a 0.5 s stall not reported")
         check(sim.io.pointee.fallback_events == 1, "busy stretches \(sim.io.pointee.fallback_events)")
         check(sim.io.pointee.switch_frames == 0, "a stall with no switch counted as a switch-over")
+    }
+
+    // MARK: - Switch-over fix round (1.6.1 review)
+
+    /// m3: the grace past "ready" covers the new stage's slow first chunk (a model's first run):
+    /// the processing thread is away 0.7 s right after the rebuild, longer than the gate's lead
+    /// plus the cushion, so without the grace the reader would count it as the Mac.
+    static func graceCoversSlowFirstChunk() {
+        let sim = Sim()
+        sim.run(2 * second)
+        sim.reconfigure(gate: true)
+        sim.run(second * 7 / 10, processing: false)
+        sim.run(2 * second)
+        check(sim.io.pointee.switch_frames > UInt64(lead), "slow first chunk: raw not counted as the switch-over (\(sim.io.pointee.switch_frames))")
+        check(sim.io.pointee.fallback_frames == 0, "the new stage's slow first chunk counted as the Mac falling behind: \(sim.io.pointee.fallback_frames) frames")
+    }
+
+    /// m3: two stalls with processed audio between them are two busy stretches.
+    static func separateStallsCountedApart() {
+        let sim = Sim()
+        sim.run(2 * second)
+        sim.run(second / 2, processing: false)
+        sim.run(2 * second)
+        sim.run(second / 2, processing: false)
+        sim.run(2 * second)
+        check(sim.io.pointee.fallback_events == 2, "two stalls apart: busy stretches \(sim.io.pointee.fallback_events), 2 expected")
+    }
+
+    /// m3: a busy stretch, then a switch while still late, then lateness past the window: the
+    /// lateness after the switch is a new stretch (the switch ended the first).
+    static func lateAgainAfterSwitchIsNewStretch() {
+        let sim = Sim()
+        sim.run(2 * second)
+        sim.run(second, processing: false)
+        check(sim.io.pointee.fallback_events == 1, "first stall: busy stretches \(sim.io.pointee.fallback_events)")
+        sim.reconfigure(gate: false)
+        sim.run(3 * second, processing: false)
+        check(sim.io.pointee.switch_frames > 0, "the switch while late stood in as a switch-over")
+        check(sim.io.pointee.fallback_events == 2, "lateness after a switch: busy stretches \(sim.io.pointee.fallback_events), 2 expected")
+    }
+
+    /// m2: a rebuild that never finishes (no "ready", no output) can't hide lateness for longer
+    /// than the cap: 3 s from the mic position at the start of the switch.
+    static func stuckRebuildCapped() {
+        let sim = Sim()
+        sim.run(2 * second)
+        vi_io_switch_begin(sim.io)
+        sim.run(6 * second, processing: false)
+        let cap = UInt64(VI_SWITCH_MAX_SAMPLES)
+        check(sim.io.pointee.switch_frames <= cap + UInt64(lead) + 9600, "stuck rebuild: switch-over ran past the cap: \(sim.io.pointee.switch_frames)")
+        check(sim.io.pointee.fallback_frames > UInt64(48000), "stuck rebuild: lateness past the cap hidden (\(sim.io.pointee.fallback_frames))")
+        check(vi_io_switch_settled(sim.io), "stuck rebuild: settled once the reader passed the cap")
+    }
+
+    /// m2: switching back and forth every 0.4 s while the processing never catches up doesn't
+    /// keep the window open: each switch before the last one's output is back keeps its cap.
+    static func repeatedTogglesCapped() {
+        let sim = Sim()
+        sim.run(2 * second)
+        for i in 0..<15 {
+            sim.reconfigure(gate: i % 2 == 1)
+            sim.run(second * 4 / 10, processing: false)
+        }
+        let cap = UInt64(VI_SWITCH_MAX_SAMPLES)
+        check(sim.io.pointee.switch_frames <= cap + UInt64(lead) + 9600, "repeated toggles: switch-over ran past the cap: \(sim.io.pointee.switch_frames)")
+        check(sim.io.pointee.fallback_frames > UInt64(48000), "repeated toggles hid lateness (\(sim.io.pointee.fallback_frames))")
+        // Toggles with the processing keeping up are each their own switch, never counted as the Mac.
+        let ok = Sim()
+        ok.run(2 * second)
+        for i in 0..<15 {
+            ok.reconfigure(gate: i % 2 == 1)
+            ok.run(second * 4 / 10)
+        }
+        check(ok.io.pointee.fallback_frames == 0, "toggles that keep up counted as the Mac: \(ok.io.pointee.fallback_frames)")
+    }
+
+    /// m1: a change that rebuilds nothing (gain, latency, the other-voices list) opens no
+    /// switch-over, so lateness already going on stays reported as the Mac.
+    static func noRebuildChangeWhileLate() {
+        let gate = SwitchSetup(enabled: true, noiseFilter: false, isolating: true, modeTitle: "Speaker gate")
+        let sim = Sim()
+        sim.run(2 * second)
+        sim.run(second, processing: false)
+        let before = sim.io.pointee.fallback_frames
+        // The gain changed: same setup, nothing rebuilt. Processor.run asks SwitchOver.opensWindow.
+        if SwitchOver.opensWindow(from: gate, to: gate, stageChanges: false) {
+            vi_io_switch_begin(sim.io)
+            vi_io_switch_ready(sim.io, UInt32(SwitchOver.graceSamples))
+        }
+        sim.run(2 * second, processing: false)
+        check(sim.io.pointee.switch_frames == 0, "a gain change while late counted as a switch-over: \(sim.io.pointee.switch_frames)")
+        check(sim.io.pointee.fallback_frames >= before + UInt64(2 * 48000) - 1024, "a gain change hid lateness: \(before) to \(sim.io.pointee.fallback_frames)")
     }
 }

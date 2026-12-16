@@ -162,11 +162,16 @@ size_t vi_io_write_processed(vi_io *io, uint64_t pos, const float *x, size_t n);
 /// training changed, and the processing thread rebuilds its stage. Raw mic that stands in from
 /// here until the new stage's output is back is counted in switch_frames, not fallback_frames:
 /// it is the switch, not a busy Mac. Processing thread only, in this order:
-///   vi_io_switch_begin  before the rebuild (the window opens at the processed end);
+///   vi_io_switch_begin  before the rebuild: the window opens at the reader's position and
+///                       runs at most VI_SWITCH_MAX_SAMPLES past the raw position of the newest
+///                       mic sample. A switch that begins before the last one's output is back
+///                       keeps the last one's start and cap, so repeated switches or a stuck
+///                       rebuild can't hide lateness for longer;
 ///   vi_io_switch_ready  once the new stage is ready: the window closes at the start of its
 ///                       first stored output, at the latest `grace` samples past the raw
 ///                       position of the newest mic sample (so lateness after it is reported);
 ///   vi_io_switch_settled whether the reader has played past the window (time to log it).
+#define VI_SWITCH_MAX_SAMPLES (3 * 48000)
 void vi_io_switch_begin(vi_io *io);
 void vi_io_switch_ready(vi_io *io, uint32_t grace);
 bool vi_io_switch_settled(vi_io *io);

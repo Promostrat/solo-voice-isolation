@@ -19,6 +19,7 @@ enum FailOpenTest {
         plans()
         notes()
         switchOvers()
+        switchWindowOpensOnlyOnRealChanges()
         if failures > 0 {
             print("fail_open_test: \(failures) failure(s)")
             exit(1)
@@ -69,6 +70,36 @@ enum FailOpenTest {
 
     /// 1.6.1: raw mic during a planned switch is logged as a switch-over with its reason, never
     /// as "processing fell behind" (owner's log, 16 Dec 10:39).
+    /// Review m1: only a change that re-routes or rebuilds something opens a switch-over window;
+    /// the gain, the latency and the other-voices list don't. m6: the reason names a gate only
+    /// when one actually started.
+    static func switchWindowOpensOnlyOnRealChanges() {
+        let on = SwitchSetup(enabled: true, noiseFilter: true, isolating: true, modeTitle: "Speaker gate")
+        check(!SwitchOver.opensWindow(from: on, to: on, stageChanges: false), "gain, latency or other voices: no window")
+        var off = on
+        off.enabled = false
+        check(SwitchOver.opensWindow(from: on, to: off, stageChanges: false), "Solo off opens one")
+        check(SwitchOver.opensWindow(from: off, to: on, stageChanges: false), "Solo on opens one")
+        var quiet = on
+        quiet.noiseFilter = false
+        check(SwitchOver.opensWindow(from: on, to: quiet, stageChanges: false), "noise filter off opens one")
+        var plain = on
+        plain.isolating = false
+        check(SwitchOver.opensWindow(from: on, to: plain, stageChanges: false), "Only my voice off opens one")
+        check(SwitchOver.opensWindow(from: plain, to: on, stageChanges: false), "Only my voice on opens one")
+        check(SwitchOver.opensWindow(from: on, to: on, stageChanges: true), "a rebuilt stage (mode or training) opens one")
+        // While Solo is off nothing runs, so its other settings re-route nothing.
+        var offQuiet = off
+        offQuiet.noiseFilter = false
+        offQuiet.isolating = false
+        check(!SwitchOver.opensWindow(from: off, to: offQuiet, stageChanges: false), "settings changed while Solo is off: no window")
+
+        // Only my voice switched on with no voice trained: no gate started, so it isn't named.
+        let noGate = SwitchSetup(enabled: true, noiseFilter: true, isolating: false, modeTitle: "Speaker gate")
+        let reason = SwitchOver.reason(from: noGate, to: noGate, trainingChanged: false)
+        check(!reason.contains("started"), "no gate started but the reason says one did: \(reason)")
+    }
+
     static func switchOvers() {
         let gate = SwitchSetup(enabled: true, noiseFilter: false, isolating: true, modeTitle: "Speaker gate")
         var off = gate

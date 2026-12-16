@@ -551,16 +551,29 @@ final class AppController: ObservableObject {
 
     private func micNeeded() -> Bool { micDemand().micNeeded }
 
-    /// The reading processes the green status was last named from (nil: macOS couldn't say).
-    private var listeningPIDs: [pid_t]?? = .none
+    /// Which list of reading processes the green status was named from (ListeningNames).
+    private var listeningNames = ListeningNames()
+    private var listeningRetry: DispatchWorkItem?
 
     /// Names the apps reading the virtual mic for the green status (1.6.1), from macOS's list of
-    /// reading processes. Main thread; names are looked up only when that list changes.
+    /// reading processes. Main thread; names are looked up only when that list changes, or again
+    /// a second later while a reader has no name yet (an app still launching; review m5).
     private func updateListeningApps(_ pids: [pid_t]?) {
-        let sorted = pids?.sorted()
-        if case let .some(last) = listeningPIDs, last == sorted { return }
-        listeningPIDs = .some(sorted)
-        setIfChanged(\.listeningText, ListeningApps.status(pids: sorted, name: Self.listeningAppName))
+        guard let update = listeningNames.update(pids: pids, name: Self.listeningAppName) else { return }
+        setIfChanged(\.listeningText, update.text)
+        listeningRetry?.cancel()
+        listeningRetry = nil
+        guard update.retry else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.listeningRetry = nil
+                let readers = AudioDevices.virtualMic().map { AudioDevices.virtualMicReaders($0.id) }
+                self.updateListeningApps(readers?.pids)
+            }
+        }
+        listeningRetry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
     }
 
     /// A reading process's app name, or nil for Solo itself and for processes that aren't user

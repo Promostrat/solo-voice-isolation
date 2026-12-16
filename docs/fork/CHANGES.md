@@ -4,6 +4,34 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream except where noted (heartbeat in 1.3.0, the mic name in the Solo rebrand); every other change below is in the app or the scripts.
 
+## 1.6.1 (16 Dec 2026): switch-overs aren't "Mac busy", who is listening, app-only install
+
+From Caleb's log of 16 Dec (switching Solo off lit "Mac busy") and his choices that day.
+
+- **Switch-overs aren't "Mac busy":** switching Solo, Only my voice, its mode or the noise filter
+  (or loading new voice training) plays the raw mic for a moment while the processing rebuilds. That
+  is now counted and logged as a switch-over ("switch-over: 0.4 s passed unfiltered (raw mic) while
+  Solo switched off") and never raises the "Mac busy" caption or the too-busy warning. Real lateness
+  still does: the switch-over ends where the new processing's audio is back, at the latest 1 s past
+  the newest mic audio, and never runs longer than 3 s from the start of a switch, so a stuck rebuild
+  or switching back and forth can't hide a busy Mac. A change that rebuilds nothing (the output gain,
+  the latency, the other-voices list) isn't a switch-over at all. The log names a gate only when one
+  actually started (not with no voice trained). Tests: `Tests/chunk_pump_test.swift` (including
+  two separate stalls counted as two busy stretches, and a slow first chunk after a switch),
+  `Tests/fail_open_test.swift`.
+- **Who is listening:** the panel's green status says "Ready" with the mic while no app uses Solo,
+  and "Raycast listening" (two apps by name, three or more as a count) from macOS's list of apps
+  reading Solo's mic. An app macOS can't name yet (still launching) is looked up again a second
+  later, five times at most. Tests: `Tests/mic_demand_test.swift`, `Tests/solo_text_test.swift`.
+- **App-only install:** `scripts/install.sh --app-only` replaces just Solo.app: no driver copy, no
+  audio restart, no password. It keeps the check that `/Applications/Solo.app` is ours, the Raycast
+  guard and the wait for the old app to quit, and refuses if no driver is installed.
+- **Install always builds:** `scripts/install.sh` (both ways) now runs the build every time before
+  changing anything, and refuses unless the built app's version is the one in `VERSION`, so it can
+  never install an older build left in `build/`. When the old app won't quit it says "Solo was asked
+  to quit but is still running; nothing was replaced." Test: `Tests/raycast_guard_test.sh` (runs a
+  sandboxed copy of the installer with every changing command stubbed).
+
 ## 1.6.0 (15 Dec 2026): Solo rebrand (names, icons, panel and Settings look, installer guard)
 
 Caleb's decisions (docs/ideas.md, 15 Dec 2026). Only names he sees change: bundle id, executable,

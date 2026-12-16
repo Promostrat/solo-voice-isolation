@@ -563,10 +563,14 @@ final class Processor {
         // Planned reconfigurations: the raw mic standing in while the stage is rebuilt is a
         // switch-over, not the Mac falling behind (1.6.1, owner's log 16 Dec).
         var switchNotes = SwitchOverNotes()
-        func setup(_ o: ProcessingOptions) -> SwitchSetup {
-            SwitchSetup(enabled: o.enabled, noiseFilter: o.removeNoise, isolating: o.onlyMyVoice,
+        // `stageRunning` nil: the settings (whether to open a window); else whether an Only my
+        // voice stage actually runs (the log reason, review m6).
+        func setup(_ o: ProcessingOptions, stageRunning: Bool? = nil) -> SwitchSetup {
+            SwitchSetup(enabled: o.enabled, noiseFilter: o.removeNoise,
+                        isolating: stageRunning ?? o.onlyMyVoice,
                         modeTitle: o.isolation.title)
         }
+        var rawLead = 0
         var loadEMA = 0.0
         var sessionChunks = 0, sessionSlow = 0
         var sessionLoadSum = 0.0, sessionMaxLoad = 0.0
@@ -602,24 +606,6 @@ final class Processor {
                 // Model loads (up to a second) never run under real-time scheduling: the
                 // kernel would demote the thread. The plan below sets it again.
                 if plan.realtime { _ = vi_thread_set_standard() }
-                // A change mid-session (not the session's first setup, whose raw mic is
-                // counted as models loading): open the switch-over window before the rebuild.
-                let planned = seenOptions != -1
-                if planned {
-                    vi_io_switch_begin(io)
-                    let reason = SwitchOver.reason(from: setup(opts), to: setup(o),
-                                                   trainingChanged: vv != seenVoice || pv != seenProfile)
-                    if let line = switchNotes.begin(reason: reason, frames: io.pointee.switch_frames) {
-                        Diag.note(line)
-                    }
-                }
-                var error: String?
-                if o.enabled, o.removeNoise, held.noise == nil, let m = models {
-                    held.noise = ModelCache.loadNoise(m)
-                    if held.noise == nil { error = "Noise model could not be loaded." }
-                }
-                if o.removeNoise != opts.removeNoise { held.noise?.reset() }
-
                 let isolating = o.enabled && o.onlyMyVoice
                 // Only the other voices changed while no stage runs (e.g. waiting for his profile):
                 // no retry, so no repeated "voice gate waiting" lines; the next build uses them
@@ -628,6 +614,25 @@ final class Processor {
                 let rebuild = isolating && !(onlyOthersChanged && stage == nil)
                     && (stage == nil || vv != seenVoice || pv != seenProfile || o.isolation != opts.isolation
                         || !opts.enabled || !opts.onlyMyVoice)
+                let hadStage = stage != nil
+                // A change mid-session (not the session's first setup, whose raw mic is
+                // counted as models loading) that re-routes or rebuilds something: open the
+                // switch-over window before the rebuild. The gain, the latency or the other
+                // voices alone open none, so lateness going on then stays reported (review m1).
+                // The stage changes if one runs and is rebuilt or dropped, or one can start (a
+                // voice is trained); a retry with no voice trained leaves it absent.
+                let stageChanges = (rebuild && (hadStage || vs != nil)) || (hadStage && !isolating)
+                var planned = seenOptions != -1
+                    && SwitchOver.opensWindow(from: setup(opts), to: setup(o), stageChanges: stageChanges)
+                // Raw mic counted so far: the previous switch's share (the log line).
+                var framesAtBegin = io.pointee.switch_frames
+                if planned { vi_io_switch_begin(io) }
+                var error: String?
+                if o.enabled, o.removeNoise, held.noise == nil, let m = models {
+                    held.noise = ModelCache.loadNoise(m)
+                    if held.noise == nil { error = "Noise model could not be loaded." }
+                }
+                if o.removeNoise != opts.removeNoise { held.noise?.reset() }
                 if !isolating || rebuild {
                     tallyGate()
                     stage = nil
@@ -698,10 +703,27 @@ final class Processor {
                 let newPlan = FailOpenPlan.make(enabled: o.enabled, noiseFilter: noiseOn, isolating: isolatingNow,
                                                 gateOnly: isolatingNow && stage?.mode.isGateOnly == true,
                                                 lookAheadSamples: Self.lookAheadSamples)
+                let lead = pump.setPlan(exact: newPlan.failOpen, stageDelay: newPlan.rawLeadSamples)
+                // The plan or the raw lead changed anyway (e.g. the noise model loaded only now):
+                // still a switch, opened before they are published.
+                if !planned, seenOptions != -1, newPlan != plan || lead != rawLead {
+                    planned = true
+                    framesAtBegin = io.pointee.switch_frames
+                    vi_io_switch_begin(io)
+                }
+                if planned {
+                    // The reason names what actually runs now: a gate only if one started (m6).
+                    let reason = SwitchOver.reason(from: setup(opts, stageRunning: hadStage),
+                                                   to: setup(o, stageRunning: isolatingNow),
+                                                   trainingChanged: vv != seenVoice || pv != seenProfile)
+                    if let line = switchNotes.begin(reason: reason, frames: framesAtBegin) {
+                        Diag.note(line)
+                    }
+                }
                 if newPlan != plan || o.chunkMs != opts.chunkMs || seenOptions == -1 {
                     vi_io_set_pacing(io, UInt32(o.chunkMs * Self.rate / 1000), newPlan.failOpen)
                 }
-                let lead = pump.setPlan(exact: newPlan.failOpen, stageDelay: newPlan.rawLeadSamples)
+                rawLead = lead
                 vi_io_set_raw_lead(io, UInt32(lead), Self.gain(o))
                 let got = applyThreadPolicy(realtime: newPlan.realtime, chunkMs: o.chunkMs)
                 if newPlan.realtime != plan.realtime || o.chunkMs != policyChunkMs || seenOptions == -1 {
