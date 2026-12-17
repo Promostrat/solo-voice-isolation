@@ -109,6 +109,15 @@ changes, so pick **Solo Microphone (Isolated)** again in Raycast and your call a
 - **Latency**: 20 ms (snappiest, more CPU), 40 ms (default), 80 ms (lightest).
 - **Output gain**: boost or cut the cleaned signal.
 - **Launch at login**.
+- **Voice training** (this fork 1.7.1+): under each mic, **My voice (main training)** first, with
+  how well it recognises you ("Recognises you: fair (0.61 typical, 0.47 low)", "Counts as you
+  from a voice match of 0.37"), **Retrain…** (on the mic in use) and **Delete**. Delete asks in
+  the window first (so does the training window's delete): Only my voice stops removing other
+  voices on that mic until you train it again, and your speaking styles there are kept but not
+  used until then; deleting the last trained mic turns Only my voice off. It removes that mic's
+  recording and its voice profiles only. A mic in use without training shows **My voice: not
+  trained** with **Train…**. The panel's Only my voice menu holds only the ways it works and Off;
+  on a mic not trained yet the row shows **Train my voice…** instead.
 
 The power switch at the top turns processing off; the virtual mic then passes your real mic through unchanged, so call apps keep working.
 
@@ -191,7 +200,7 @@ The speaker gate recognises you by your voice training. When you mumble, chew, s
 drink or dictate in short bursts you sound different, and it used to cut some of those words.
 Record how you sound then, and it also recognises you that way:
 
-- **Retrain my voice…** (the panel's Only my voice menu, unchanged) opens the training window. Its
+- **Settings > Voice training** (Retrain… beside My voice, or Record… beside a style) opens the training window. Its
   **What to record** menu starts on **My voice** (your training, as before), then **Dictating,
   Mumbling, Chewing, Tired, Drinking, Dictation bursts**, each with a tick once recorded on this
   mic. Each records 30 seconds with the same level meter and a one-line instruction. Recording a

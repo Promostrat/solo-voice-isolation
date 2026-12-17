@@ -66,8 +66,7 @@ enum SoloTextTest {
               "untrained mic, on: no pill, the Train button")
         check(SoloText.onlyMyVoicePill(micTrained: false, on: false, modeTitle: "Speaker gate") == nil,
               "untrained mic, off: no pill, the Train button")
-        check(SoloText.onlyMyVoiceOff == "Off" && SoloText.trainMyVoice.hasPrefix("Train my voice")
-              && SoloText.retrainMyVoice.hasPrefix("Retrain my voice"), "row choice names")
+        check(SoloText.onlyMyVoiceOff == "Off" && SoloText.trainMyVoice.hasPrefix("Train my voice"), "row choice names")
 
         // The "i" text: trained mic and the chosen way; off says what that means; untrained asks for training.
         let onInfo = SoloText.onlyMyVoiceInfo(trainedOn: "Wireless microphone", on: true,
@@ -112,8 +111,27 @@ enum SoloTextTest {
         check(SoloText.stylesRecorded(6) == "6 of 6 recorded", "Settings' count")
         check(SoloText.whatToRecordItem(title: "Tired", recorded: true) == "Tired, recorded", "spoken tick")
         check(VoiceStyleKind.allCases.allSatisfy { $0.instruction.count < 80 }, "each instruction fits one line")
-        check(SoloText.stylesInfo.contains("Retrain my voice") && SoloText.stylesInfo.contains("this Mac"),
-              "the styles' i says where to record them and that they stay on this Mac")
+        check(SoloText.stylesInfo.contains(SoloText.voiceTrainingPlace) && SoloText.stylesInfo.contains("this Mac")
+              && !SoloText.stylesInfo.contains("Retrain my voice"),
+              "the styles' i says where to record them (Settings, not the panel) and that they stay on this Mac")
+
+        // Main training in Settings (Caleb, 17 Dec 2026, 1.7.1): retrain and delete live there, the
+        // panel's menu only holds the ways and Off.
+        check(SoloText.voiceTrainingPlace == "Settings → Voice training", "where training lives")
+        check(SoloText.mainTraining == "My voice (main training)", "main training item")
+        check(SoloText.mainTrainingMissing == "My voice: not trained", "untrained mic item")
+        check(SoloText.retrainButton == "Retrain…" && SoloText.trainButton == "Train…", "item buttons")
+        check(SoloText.deleteMainTrainingQuestion(micName: "Wireless microphone")
+              == "Delete your voice training on Wireless microphone?", "delete question names the mic")
+        let effect = SoloText.deleteMainTrainingEffect(last: false)
+        check(effect.contains("Only my voice stops removing other voices on this mic until you train it again")
+              && effect.contains("speaking styles on this mic are kept")
+              && effect.contains("not used until then") && !effect.contains("turns off"),
+              "delete says what happens: \(effect)")
+        let lastEffect = SoloText.deleteMainTrainingEffect(last: true)
+        check(lastEffect.hasPrefix(effect) && lastEffect.hasSuffix(" Only my voice turns off until you train again."),
+              "the last training also says Only my voice turns off: \(lastEffect)")
+        check(SoloText.trainAgainInSettings.contains(SoloText.voiceTrainingPlace), "warnings point to Settings")
 
         // Review wording (chunk 2 review, item 4).
         check(SoloText.recordMyVoiceFirst == "Record your own voice (My voice) on this mic first: styles are checked against it.",

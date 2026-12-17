@@ -4,6 +4,45 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream except where noted (heartbeat in 1.3.0, the mic name in the Solo rebrand); every other change below is in the app or the scripts.
 
+## 1.7.1 (17 Dec 2026): his main training lives in Settings
+
+Caleb, 17 Dec 2026 (replacing his 15 Dec ruling that the panel's dropdown holds "Retrain my
+voice…"): "The only time it should say retrain my voice or train my voice is if it's not got it,
+and then the actual training should be in settings." He also found it confusing that his main
+30-second training wasn't an item in Settings and couldn't be retrained or deleted there.
+
+- **Panel:** the "Only my voice" dropdown holds only the ways it works and Off. On a mic not
+  trained yet the row still shows "Train my voice…". Nothing else in the panel changed.
+- **Settings > Voice training:** under each mic, first **My voice (main training)** with its
+  quality lines as before, **Retrain…** (the training window on My voice; on the mic in use, else
+  "To train or retrain, use this mic.") and **Delete**. Delete asks inside the window (no modal
+  alert): "Only my voice stops removing other voices on this mic until you train it again. Your
+  speaking styles on this mic are kept, but not used until then." (and, on the last trained mic,
+  "Only my voice turns off until you train again."). The training window's "Delete training for
+  this mic" asks the same question first. Then the speaking styles as
+  before. The mic in use without training shows **My voice: not trained** with **Train…**; a
+  connected mic whose training was deleted still lists its kept styles ("Kept, but not used until
+  My voice is trained on this mic.", no Record… until then).
+- **Delete removes only that mic's training:** its recording, that recording's profile in
+  `profiles-titanet-small/` and that recording's own orphaned 1.6.x profile at the top level
+  (as a colleague's delete already did); never another mic's files, another recording's 1.6.x
+  profile, his styles or colleagues. One place names and removes these files
+  (`VoiceSampleFiles`, `VoiceTraining.swift`, with `VoiceProfileStore`'s own profile path);
+  the recording is read and hashed once, and a profile check still running for it is stopped
+  before the files go (as on a retrain). What follows is decided in `VoiceTrainingDelete.effects`:
+  the mic in use loses its sample only if it's the one deleted, and Only my voice switches off
+  only when no mic is trained any more, as the training window's delete always did.
+- **Copy:** the styles' "i", the "voice sample could not be loaded" warning, the colleague
+  "can't be compared" lines and the Level gate caption point to Settings → Voice training instead
+  of the panel's Retrain my voice.
+- Tests: `Tests/voice_training_test.sh` (new: `VoiceTrainingDelete.effects` and the source checks
+  that the controller and `VoiceSampleStore.delete` use it and forget first; the delete in a temp folder takes only that mic's
+  recording and its two profiles, styles, colleagues, another mic and another recording's 1.6.x
+  profile stay; no-op deletes touch nothing; which mics Settings lists), `Tests/solo_text_test.swift`
+  (the new words, no "Retrain my voice"), `Tests/solo_render_test.sh` (guards: no Retrain or delete
+  in the panel row, no modal alert; new renders `settings-delete-confirm`, `settings-training-deleted`,
+  `settings-delete-confirm-other-mic-trained`, `enrollment-delete-confirm`, `panel-training-deleted`).
+
 ## 1.7.0 (17 Dec 2026): TitaNet-small voice matcher and speaking styles
 
 From the 17 Dec offline tests on his own clips (`docs/ideas.md`, "Voice match robustness"): the

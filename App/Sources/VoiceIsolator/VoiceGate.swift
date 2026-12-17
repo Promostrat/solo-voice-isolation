@@ -29,7 +29,7 @@ enum IsolationMode: String, CaseIterable, Identifiable {
         case .voiceFilter:
             return "Removes other voices all the time, even while you talk. Heaviest: about 2 CPU cores whenever an app listens."
         case .levelGate:
-            return "Lets sound through only while it's about as loud as you on this mic, so quieter colleagues are muted. Lightest. Retrain if you change the mic's gain."
+            return "Lets sound through only while it's about as loud as you on this mic, so quieter colleagues are muted. Lightest. Retrain (Settings → Voice training) if you change the mic's gain."
         case .speakerGate:
             return "Lets sound through only while a voice that matches yours is talking, so your pauses stay silent. Light on CPU."
         case .speakerGateVoiceFilter:

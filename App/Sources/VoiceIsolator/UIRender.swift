@@ -42,7 +42,7 @@ enum UIRender {
                 written += 1
             }
             for (name, model) in Fixtures.settings(version: version) {
-                let view = SettingsView(c: model).environment(\.soloAppIcon, icon)
+                let view = SettingsView(c: model, confirmingDeleteUID: model.confirmingDeleteUID).environment(\.soloAppIcon, icon)
                 guard write(view, dark: dark, background: .window, to: out.appendingPathComponent("\(name)-\(suffix).png")) else {
                     return fail("couldn't render \(name)", 70)
                 }
@@ -52,6 +52,13 @@ enum UIRender {
             guard write(enrollment, dark: dark, background: .window, to: out.appendingPathComponent("enrollment-\(suffix).png")) else {
                 return fail("couldn't render enrollment", 70)
             }
+            // The training window's delete question for his training (1.7.1; his only trained mic).
+            let confirm = EnrollmentView(c: Fixtures.listening(version: version), confirmingDelete: true)
+            guard write(confirm, dark: dark, background: .window,
+                        to: out.appendingPathComponent("enrollment-delete-confirm-\(suffix).png")) else {
+                return fail("couldn't render enrollment-delete-confirm", 70)
+            }
+            written += 1
             // The training window on each of its speaking-style states (1.7.0).
             for (name, model) in Fixtures.styleEnrollments(version: version) {
                 guard write(EnrollmentView(c: model), dark: dark, background: .window,
@@ -210,6 +217,8 @@ final class RenderModel: SoloModel {
     var replayMissingModels: [String] = []
     var replayReady: Bool { replayCollectedSeconds >= RawCaptureStore.seconds && !replayRunning }
     var versionText = "?"
+    /// Settings renders only: the mic whose delete confirmation shows (1.7.1).
+    var confirmingDeleteUID: String?
 
     var hasVoiceSample: Bool { voiceSamples[activeInputUID] != nil }
     var hasAnyVoiceSample: Bool { !voiceSamples.isEmpty }
@@ -232,7 +241,7 @@ final class RenderModel: SoloModel {
     func deleteOtherVoice(_ id: String) {}
     func startEnrollment() {}
     func cancelEnrollment() {}
-    func deleteVoiceSample() {}
+    func deleteVoiceSample(micUID: String) {}
     func refreshReplayModelStatus() {}
     func chooseFolderAndStartReplayReport() {}
     func cancelReplayReport() {}
@@ -422,7 +431,8 @@ enum Fixtures {
          ("busy", busy(version: version)), ("off", off(version: version)), ("idle", idle(version: version)),
          ("only-my-voice-off", onlyMyVoiceOff(version: version)), ("untrained-off", untrainedOff(version: version)),
          ("long-name", longName(version: version)), ("unplugged", unplugged(version: version)),
-         ("ready", ready(version: version)), ("two-apps", twoApps(version: version))]
+         ("ready", ready(version: version)), ("two-apps", twoApps(version: version)),
+         ("training-deleted", trainingDeleted(version: version))]
     }
 
     /// Settings as normal, and with its problem states (F18 needs Accessibility, a missing
@@ -436,6 +446,28 @@ enum Fixtures {
         p.activeOtherVoices = [OtherVoiceInfo(id: "v1", micKey: "k", label: "Colleague 1", trainedAt: Date(timeIntervalSince1970: 1_765_000_000))]
         p.otherVoiceUses = ["v1": .noOwnerVoice]
         p.isolationMode = .levelGate
-        return [("settings", listening(version: version)), ("settings-problem", p)]
+        // Main training in Settings (Caleb, 17 Dec 2026, 1.7.1): the delete confirmation in the
+        // window, and a mic whose training was deleted with its styles kept but unused.
+        let confirm = listening(version: version)
+        confirm.confirmingDeleteUID = "render-wireless"
+        // Not the last trained mic: the question without "Only my voice turns off".
+        let confirmOther = unplugged(version: version)
+        confirmOther.confirmingDeleteUID = "render-wireless"
+        return [("settings", listening(version: version)), ("settings-problem", p),
+                ("settings-delete-confirm", confirm), ("settings-delete-confirm-other-mic-trained", confirmOther),
+                ("settings-training-deleted", trainingDeleted(version: version))]
+    }
+
+    /// His only training (the wireless mic, in use) just deleted in Settings (1.7.1): Only my voice
+    /// off, the panel row back to Train my voice, two styles kept but unused.
+    static func trainingDeleted(version: String) -> RenderModel {
+        let m = listening(version: version)
+        m.voiceSamples = [:]
+        m.voiceChecks = [:]
+        m.onlyMyVoice = false
+        m.voiceMatchReadout = nil
+        m.otherVoiceUses = ["v1": .noOwnerVoice, "v2": .noOwnerVoice]
+        m.styleRows["render-wireless"] = styleRows([.mumbling: .waitingForTraining, .tired: .waitingForTraining])
+        return m
     }
 }

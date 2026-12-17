@@ -708,7 +708,7 @@ final class Processor {
                                 v.reset()
                                 voice = v
                             } else if vs != nil {
-                                isolationError = "Your voice sample could not be loaded, so other voices are NOT being removed. Retrain your voice."
+                                isolationError = "Your voice sample could not be loaded, so other voices are NOT being removed. Train it again in Settings → Voice training."
                             }
                         } else {
                             isolationError = "The voice model could not be loaded, so other voices are NOT being removed."

@@ -992,16 +992,23 @@ final class AppController: ObservableObject {
         after(.trainingChecked)
     }
 
-    /// Deletes the training for the mic in use (other mics keep theirs).
-    func deleteVoiceSample() {
-        VoiceSampleStore.delete(micUID: activeInputUID)
-        Diag.note("voice training deleted for \(activeInputName)")
+    /// Deletes one mic's main training (Settings > Voice training, or the training window for the
+    /// mic in use); other mics keep theirs, and his speaking styles and colleagues on this mic are
+    /// kept (unused until it's trained again: nothing reaches the gate without his checked training).
+    func deleteVoiceSample(micUID uid: String) {
+        guard !isRecording, voiceSamples[uid] != nil else { return }
+        let name = voiceSamples[uid]?.micName ?? activeInputName
+        VoiceSampleStore.delete(micUID: uid)
+        Diag.note("voice training deleted for \(name)")
         voiceSamples = VoiceSampleStore.all()
-        voiceChecks[activeInputUID] = nil
-        trainingKeys[activeInputUID] = nil
-        voiceSample = nil
-        if voiceSamples.isEmpty { onlyMyVoice = false }
-        pipeline.processor?.update(voiceSample: nil)
+        voiceChecks[uid] = nil
+        trainingKeys[uid] = nil
+        let effects = VoiceTrainingDelete.effects(deleted: uid, active: activeInputUID, remainingTrained: voiceSamples.count)
+        if effects.clearActive {
+            voiceSample = nil
+            pipeline.processor?.update(voiceSample: nil)
+        }
+        if effects.turnOff { onlyMyVoice = false }
         pushOtherVoices()
         pushOptions()
     }
@@ -1103,7 +1110,7 @@ final class AppController: ObservableObject {
         case let .vetoesYou(share)?:
             return String(format: "Saved, but it would mute %.0f%% of your own training, so it isn't used. Record again while you stay silent.", share * 100)
         case .wrongSize?:
-            return "Saved, but it can't be compared with your voice training. Retrain your voice, then this one."
+            return "Saved, but it can't be compared with your voice training. Retrain My voice in \(SoloText.voiceTrainingPlace), then this one."
         }
     }
 
@@ -2081,12 +2088,13 @@ enum VoiceSampleStore {
     private static var dir: URL { Diag.directory }
     private static var legacyURL: URL { dir.appendingPathComponent("voice-sample-48k.f32") }
 
-    /// Stable file name per mic UID (FNV-1a 64), so the UID itself isn't a path.
-    static func url(micUID: String) -> URL {
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in micUID.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
-        return dir.appendingPathComponent(String(format: "voice-sample-48k-%016llx.f32", hash))
+    /// The files of one mic's training (1.7.1: the one place that names and removes them).
+    private static var files: VoiceSampleFiles {
+        VoiceSampleFiles(directory: dir, profileURL: { VoiceProfileStore.url(key: $0, kind: .owner) })
     }
+
+    /// Stable file name per mic UID (FNV-1a 64), so the UID itself isn't a path.
+    static func url(micUID: String) -> URL { files.sampleURL(micUID: micUID) }
 
     static func all() -> [String: VoiceSampleInfo] {
         guard let data = UserDefaults.standard.data(forKey: indexKey),
@@ -2099,10 +2107,7 @@ enum VoiceSampleStore {
         UserDefaults.standard.set(try? JSONEncoder().encode(index), forKey: indexKey)
     }
 
-    static func load(micUID: String) -> [Float]? {
-        guard let data = try? Data(contentsOf: url(micUID: micUID)), data.count >= 4 * 48000 * 3 else { return nil }
-        return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-    }
+    static func load(micUID: String) -> [Float]? { files.load(micUID: micUID) }
 
     static func save(_ samples: [Float], mic: AudioDevice) throws {
         let file = url(micUID: mic.uid)
@@ -2118,9 +2123,14 @@ enum VoiceSampleStore {
         writeIndex(index)
     }
 
+    /// Removes one mic's training (its recording, that recording's profile and its orphaned 1.6.x
+    /// profile; never another mic's files, his styles or colleagues), and its entry in the list.
     static func delete(micUID: String) {
-        if let old = load(micUID: micUID) { VoiceProfileStore.forget(old) }
-        try? FileManager.default.removeItem(at: url(micUID: micUID))
+        // Read and hashed once. A profile build still running for it must not write afterwards
+        // (as on a retrain), so it's forgotten before the files go.
+        let key = files.sampleKey(micUID: micUID)
+        if let key { VoiceProfileStore.forget(key: key, kind: .owner) }
+        files.delete(micUID: micUID, key: key)
         var index = all()
         index[micUID] = nil
         writeIndex(index)

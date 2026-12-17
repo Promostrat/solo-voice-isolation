@@ -57,6 +57,19 @@ check "grep -qF 'SoloText.whatToRecord' '$A' && grep -qF 'SoloText.stylesRecorde
 check "! sed -n '/private var onlyMyVoiceRow/,/private var onlyMyVoiceChoice/p' '$A' | grep -qE 'VoiceStyle|showStyleTraining|chooseWhatToRecord|[Ss]peaking style'" \
   "the panel's Only my voice row has no speaking-style item"
 check "grep -qF 'VoiceStyleText.settingsLine' '$R'" "the style renders use the app's own wording"
+# Main training in Settings (Caleb, 17 Dec 2026, 1.7.1): the panel's menu holds only the ways and
+# Off (no Retrain); Settings has the main training item, whose delete asks in the window, never
+# through a modal alert.
+row="$(sed -n '/private var onlyMyVoiceRow/,/private var onlyMyVoiceChoice/p' "$A")"
+check "! grep -qiE 'retrain|extra:|deleteVoiceSample' <<< \"\$row\"" "the panel's Only my voice menu has no Retrain or delete"
+check "[[ \$(grep -c 'showTraining(otherVoice: false)' <<< \"\$row\") -eq 1 ]]" "the panel row opens training only from Train my voice"
+check "! grep -rqF 'retrainMyVoice' '$V'" "no Retrain my voice text left in the app"
+check "grep -qF 'MainTrainingPart(' '$A' && grep -qF 'VoiceTrainingMics.list(' '$A'" "Settings lists each mic's main training"
+check "grep -qF 'SoloText.deleteMainTrainingEffect' '$A' && grep -qF 'SoloText.mainTrainingMissing' '$A'" "the item's words come from SoloText"
+check "! grep -qE 'NSAlert|\\.alert\\(|confirmationDialog' '$A'" "no modal alert for the delete confirmation"
+# Both deletes of his training ask first, with the same in-window question (review item 2).
+check "[[ \$(grep -c 'DeleteTrainingConfirmation(' '$A') -eq 2 ]]" "Settings and the training window both ask before deleting"
+check "! grep -qE 'Button\\(\"Delete training for this mic\".*deleteVoiceSample' '$A'" "the window's delete button only asks"
 
 # 3. The renders themselves.
 if [[ $fail -eq 0 ]]; then
@@ -65,7 +78,9 @@ if [[ $fail -eq 0 ]]; then
   mkdir -p "$OUT"
   "$BIN" --render-ui "$OUT" --icon "$ROOT/docs/design/solo-icon-1C-draft.png" --version "$(tr -d '[:space:]' < "$ROOT/VERSION")"
   for n in panel-listening panel-problem panel-busy panel-off panel-idle panel-only-my-voice-off panel-untrained-off \
-           panel-long-name panel-unplugged panel-ready panel-two-apps settings settings-problem enrollment info-popover \
+           panel-long-name panel-unplugged panel-ready panel-two-apps panel-training-deleted settings settings-problem \
+           settings-delete-confirm settings-delete-confirm-other-mic-trained settings-training-deleted \
+           enrollment enrollment-delete-confirm info-popover \
            enrollment-style-new enrollment-style-recording enrollment-style-checking enrollment-style-in-use \
            enrollment-style-refused enrollment-style-untrained; do
     for m in light dark; do
