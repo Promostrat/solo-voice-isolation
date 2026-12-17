@@ -45,7 +45,7 @@ final class AudioPipeline {
 
     func start(input: AudioDevice, output: AudioDevice, models: ModelFiles?,
                options: ProcessingOptions, voiceSample: [Float]?, otherVoices: [OtherVoiceRef] = [],
-               collectsDictation: Bool) throws {
+               ownerStyles: [OwnerStyleRef] = [], collectsDictation: Bool) throws {
         stop()
         vi_io_reset(io)
 
@@ -57,6 +57,8 @@ final class AudioPipeline {
             processor.update(options: options)
             processor.update(voiceSample: voiceSample)
             processor.update(otherVoices: otherVoices)
+            // His speaking styles (1.7.0), before the first gate is built.
+            processor.update(ownerStyles: ownerStyles)
             processor.update(collectsDictation: collectsDictation)
             processor.start()
             self.processor = processor

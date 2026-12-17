@@ -49,6 +49,10 @@ protocol SoloModel: ObservableObject {
     var otherVoiceChecks: [String: VoiceCheck] { get }
     var otherVoicesProblem: String? { get }
     var isCheckingOtherVoice: Bool { get }
+    /// His speaking styles (1.7.0): a style just recorded is being checked; why they can't be used
+    /// or changed right now (nil normally).
+    var isCheckingStyle: Bool { get }
+    var voiceStylesProblem: String? { get }
     var isRecording: Bool { get }
     var recordProgress: Double { get }
     var enrollTarget: EnrollTarget { get }
@@ -65,11 +69,18 @@ protocol SoloModel: ObservableObject {
 
     func otherVoiceLikeness(_ id: String) -> Float?
     func otherVoiceUse(_ id: String) -> GateRules.OtherVoiceUse?
+    /// Every speaking style on one mic, recorded or not, with its state in words.
+    func voiceStyleRows(micUID: String) -> [VoiceStyleRow]
 
     // Actions.
     func openMicPrivacySettings()
     func openAccessibilitySettings()
     func showTraining(otherVoice: Bool)
+    /// The training window, open on one speaking style.
+    func showStyleTraining(_ kind: VoiceStyleKind)
+    /// The training window's What to record: his own voice (nil) or a style.
+    func chooseWhatToRecord(_ kind: VoiceStyleKind?)
+    func deleteVoiceStyle(_ kind: VoiceStyleKind, micUID: String)
     func showSettings()
     func showAbout()
     func renameOtherVoice(_ id: String, to label: String)
@@ -96,6 +107,7 @@ extension AppController: SoloModel {
     var versionText: String { Self.appVersion }
 
     func showTraining(otherVoice: Bool) { EnrollmentWindow.show(controller: self, otherVoice: otherVoice) }
+    func showStyleTraining(_ kind: VoiceStyleKind) { EnrollmentWindow.show(controller: self, style: kind) }
     func showSettings() { SettingsWindow.show(controller: self) }
     func showAbout() { AboutPanel.show(version: versionText) }
 

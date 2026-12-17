@@ -52,6 +52,14 @@ enum UIRender {
             guard write(enrollment, dark: dark, background: .window, to: out.appendingPathComponent("enrollment-\(suffix).png")) else {
                 return fail("couldn't render enrollment", 70)
             }
+            // The training window on each of its speaking-style states (1.7.0).
+            for (name, model) in Fixtures.styleEnrollments(version: version) {
+                guard write(EnrollmentView(c: model), dark: dark, background: .window,
+                            to: out.appendingPathComponent("enrollment-\(name)-\(suffix).png")) else {
+                    return fail("couldn't render enrollment-\(name)", 70)
+                }
+                written += 1
+            }
             // The panel's own "Only my voice" text, from the listening state (not a copy).
             let info = InfoPopoverText(text: Fixtures.listening(version: version).onlyMyVoiceInfo)
             guard write(info, dark: dark, background: .popover, to: out.appendingPathComponent("info-popover-\(suffix).png")) else {
@@ -186,6 +194,10 @@ final class RenderModel: SoloModel {
     var otherVoiceUses: [String: GateRules.OtherVoiceUse] = [:]
     var otherVoicesProblem: String?
     var isCheckingOtherVoice = false
+    var isCheckingStyle = false
+    var voiceStylesProblem: String?
+    /// Speaking style rows per mic UID; a mic not listed has none recorded.
+    var styleRows: [String: [VoiceStyleRow]] = [:]
     var isRecording = false
     var recordProgress = 0.0
     var enrollTarget = EnrollTarget.owner
@@ -204,6 +216,12 @@ final class RenderModel: SoloModel {
 
     func otherVoiceLikeness(_ id: String) -> Float? { otherVoiceLikenesses[id] }
     func otherVoiceUse(_ id: String) -> GateRules.OtherVoiceUse? { otherVoiceUses[id] }
+    func voiceStyleRows(micUID: String) -> [VoiceStyleRow] {
+        styleRows[micUID] ?? VoiceStyleKind.allCases.map { VoiceStyleRow(kind: $0, state: .notRecorded, line: "Not recorded") }
+    }
+    func showStyleTraining(_ kind: VoiceStyleKind) {}
+    func chooseWhatToRecord(_ kind: VoiceStyleKind?) {}
+    func deleteVoiceStyle(_ kind: VoiceStyleKind, micUID: String) {}
 
     func openMicPrivacySettings() {}
     func openAccessibilitySettings() {}
@@ -260,7 +278,43 @@ enum Fixtures {
         m.otherVoiceUses = ["v1": .usable, "v2": .poorQuality]
         m.replayCollectedSeconds = 74
         m.replayMicName = "Wireless microphone"
+        m.styleRows["render-wireless"] = styleRows([
+            .mumbling: .inUse, .chewing: .checking, .tired: .refused(.notYou(0.38)), .drinking: .refused(.givesCredit("v2", 0.04)),
+        ], labels: ["v2": "Colleague 2"])
         return m
+    }
+
+    /// Rows for all six kinds: the given states, the rest not recorded. Lines from the app's own
+    /// wording (VoiceStyleText).
+    static func styleRows(_ states: [VoiceStyleKind: VoiceStyleState], labels: [String: String] = [:]) -> [VoiceStyleRow] {
+        VoiceStyleKind.allCases.map { k in
+            let st = states[k] ?? .notRecorded
+            return VoiceStyleRow(kind: k, state: st, line: VoiceStyleText.settingsLine(st, colleagueLabel: { labels[$0] }))
+        }
+    }
+
+    /// The training window's speaking-style states (1.7.0), on the trained wireless mic unless said.
+    static func styleEnrollments(version: String) -> [(String, RenderModel)] {
+        func make(_ kind: VoiceStyleKind, _ tweak: (RenderModel) -> Void) -> RenderModel {
+            let m = listening(version: version)
+            m.enrollTarget = .style(kind)
+            m.inputLevel = level(dB: -24)
+            m.inputPeakHold = level(dB: -14)
+            tweak(m)
+            return m
+        }
+        return [
+            ("style-new", make(.chewing) { _ in }),
+            ("style-recording", make(.chewing) { m in m.isRecording = true; m.recordProgress = 0.4 }),
+            ("style-checking", make(.chewing) { m in
+                m.isCheckingStyle = true; m.enrollMessage = "Checking the recording (a few seconds)..." }),
+            ("style-in-use", make(.mumbling) { m in m.enrollMessage = "Done. Mumbling is now used on Wireless microphone." }),
+            ("style-refused", make(.drinking) { m in
+                m.enrollMessage = "Saved Drinking. Not used: too close to Colleague 2." }),
+            ("style-untrained", make(.tired) { m in
+                m.selectedInputUID = "render-builtin"; m.activeInputUID = "render-builtin"
+                m.activeInputName = "MacBook Pro Microphone" }),
+        ]
     }
 
     /// State 2: the mic in use isn't trained (red warning), and the Mac too busy to filter.

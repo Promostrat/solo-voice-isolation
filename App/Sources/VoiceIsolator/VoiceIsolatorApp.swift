@@ -50,8 +50,10 @@ enum EnrollmentWindow {
 
     /// `otherVoice`: record a colleague's voice to reject (1.5.0) instead of his own. Ignored
     /// while a recording runs (the window keeps what it's recording).
-    static func show(controller: AppController, otherVoice: Bool = false) {
+    /// `style`: open on that speaking style (Settings' Record…, 1.7.0) instead of his own voice.
+    static func show(controller: AppController, otherVoice: Bool = false, style: VoiceStyleKind? = nil) {
         if otherVoice { controller.prepareOtherVoiceTraining() } else { controller.prepareOwnerTraining() }
+        if !otherVoice, let style { controller.chooseWhatToRecord(style) }
         if window == nil {
             let host = NSHostingController(rootView: EnrollmentView(c: controller))
             let w = NSWindow(contentViewController: host)
@@ -627,6 +629,16 @@ struct VoiceTrainingSection<M: SoloModel>: View {
                     SettingsLabel(info.micName, "mic").bold()
                     VoiceCheckView(check: c.voiceChecks[uid])
                         .padding(.leading, SoloStyle.rowTextInset)
+                    // His speaking styles on this mic (1.7.0).
+                    VoiceStylesPart(rows: c.voiceStyleRows(micUID: uid),
+                                    canRecord: uid == c.activeInputUID,
+                                    modeUsesThem: c.isolationMode.gateKind == .speaker,
+                                    modeTitle: c.isolationMode.title,
+                                    problem: c.voiceStylesProblem,
+                                    delete: { c.deleteVoiceStyle($0, micUID: uid) },
+                                    record: { c.showStyleTraining($0) })
+                        .padding(.leading, SoloStyle.rowTextInset)
+                        .padding(.top, 4)
                 }
             }
             // Other voices to reject on the mic in use (1.5.0).
@@ -676,10 +688,72 @@ struct EnrollmentView<M: SoloModel>: View {
                     checking: c.isCheckingOtherVoice,
                     start: { c.startEnrollment() }, cancel: { c.cancelEnrollment() })
             } else {
-                ownerBody
+                // His own voice or one of his speaking styles (1.7.0), chosen at the top.
+                VStack(alignment: .leading, spacing: 0) {
+                    whatToRecord
+                        .padding(.horizontal, 24)
+                        .padding(.top, 20)
+                    if case let .style(kind) = c.enrollTarget {
+                        let row = c.voiceStyleRows(micUID: c.activeInputUID).first { $0.kind == kind }
+                        StyleEnrollmentContent(
+                            kind: kind, micName: c.activeInputName, seconds: Int(AppController.enrollSeconds),
+                            inputLevel: c.inputLevel, peakHold: c.inputPeakHold, clipped: c.inputClipped,
+                            isRecording: c.isRecording, progress: c.recordProgress, message: c.enrollMessage,
+                            row: row, ownerTrained: c.hasVoiceSample, checking: c.isCheckingStyle,
+                            problem: c.voiceStylesProblem,
+                            start: { c.startEnrollment() }, cancel: { c.cancelEnrollment() },
+                            delete: { c.deleteVoiceStyle(kind, micUID: c.activeInputUID) })
+                    } else {
+                        ownerBody
+                    }
+                }
             }
         }
         .tint(SoloStyle.green)
+    }
+
+    /// "What to record": My voice (his training, as before), then the six speaking styles, each
+    /// with a tick once recorded on this mic (Caleb, 17 Dec 2026). Styles need his own training on
+    /// the mic first.
+    private var whatToRecord: some View {
+        let rows = c.voiceStyleRows(micUID: c.activeInputUID)
+        let current: String
+        if case let .style(kind) = c.enrollTarget { current = kind.title } else { current = SoloText.myVoice }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Text(SoloText.whatToRecord).font(.headline)
+                Menu {
+                    Button { c.chooseWhatToRecord(nil) } label: { tickLabel(SoloText.myVoice, recorded: c.hasVoiceSample) }
+                        .accessibilityLabel(SoloText.whatToRecordItem(title: SoloText.myVoice, recorded: c.hasVoiceSample))
+                    Divider()
+                    ForEach(rows) { row in
+                        Button { c.chooseWhatToRecord(row.kind) } label: { tickLabel(row.kind.title, recorded: row.recorded) }
+                            .accessibilityLabel(SoloText.whatToRecordItem(title: row.kind.title, recorded: row.recorded))
+                            .disabled(!c.hasVoiceSample)
+                    }
+                } label: {
+                    Text(current)
+                }
+                .fixedSize()
+                .disabled(c.isRecording || c.isCheckingStyle || c.isCheckingOtherVoice)
+                .help("Record your voice, or a way you sometimes sound so Solo still recognises you.")
+                Spacer()
+            }
+            Text(c.hasVoiceSample
+                 ? "Speaking styles on \(c.activeInputName): \(SoloText.stylesRecorded(rows.filter(\.recorded).count))."
+                 : "Record \(SoloText.myVoice) first; speaking styles are added on top of it.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func tickLabel(_ title: String, recorded: Bool) -> some View {
+        if recorded {
+            Label(title, systemImage: "checkmark")
+        } else {
+            Text(title)
+        }
     }
 
     private var ownerBody: some View {
@@ -739,6 +813,192 @@ struct EnrollmentView<M: SoloModel>: View {
                 } else {
                     Button(c.hasVoiceSample ? "Record again" : "Start recording") { c.startEnrollment() }
                         .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 460)
+    }
+}
+
+// MARK: - Speaking styles (1.7.0)
+
+/// One speaking style on one mic, as Settings and the training window show it.
+struct VoiceStyleRow: Identifiable, Equatable {
+    var kind: VoiceStyleKind
+    var state: VoiceStyleState
+    /// The state in plain words (`VoiceStyleText.settingsLine`; may name a colleague, Settings only).
+    var line: String
+    var id: String { kind.rawValue }
+    var recorded: Bool { state != .notRecorded }
+
+    var color: Color {
+        switch state {
+        case .inUse: return SoloStyle.green
+        case .refused: return .orange
+        case .failed: return .red
+        case .notRecorded, .checking, .waitingForTraining: return .secondary
+        }
+    }
+}
+
+/// Settings > Voice training, under each mic: "Speaking styles · 4 of 6 recorded", then each
+/// style with its state (in use, checking, or off with a plain reason) and a delete (Caleb, 17 Dec
+/// 2026). Plain values and actions, so it renders off-screen without the app.
+struct VoiceStylesPart: View {
+    let rows: [VoiceStyleRow]
+    /// This mic is the one in use (styles are recorded through it).
+    let canRecord: Bool
+    let modeUsesThem: Bool
+    let modeTitle: String
+    var problem: String? = nil
+    let delete: (VoiceStyleKind) -> Void
+    let record: (VoiceStyleKind) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Text("Speaking styles · \(SoloText.stylesRecorded(rows.filter(\.recorded).count))")
+                    .font(.callout).bold()
+                InfoButton(text: SoloText.stylesInfo, topic: "speaking styles")
+            }
+            if let problem {
+                Text(problem)
+                    .font(.caption).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !modeUsesThem && rows.contains(where: \.recorded) {
+                Text("Only the speaker gates use these. You're on \(modeTitle), so they aren't used right now.")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(rows) { row in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(row.kind.title)
+                        .frame(width: 112, alignment: .leading)
+                    Text(row.line)
+                        .font(.caption).foregroundStyle(row.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    if row.recorded {
+                        Button("Delete", role: .destructive) { delete(row.kind) }
+                            .controlSize(.small)
+                            .disabled(problem != nil)
+                            .accessibilityLabel("Delete \(row.kind.title)")
+                    } else if canRecord {
+                        Button("Record…") { record(row.kind) }
+                            .controlSize(.small)
+                            .disabled(problem != nil)
+                            .accessibilityLabel("Record \(row.kind.title)")
+                    }
+                }
+            }
+            if !canRecord && rows.contains(where: { !$0.recorded }) {
+                Text("To record a style, use this mic.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// The training window when it records one of his speaking styles (1.7.0): same 30 s and level
+/// meter as his own training, the style's one-line instruction, its state, and re-recording
+/// replaces it. Plain values and actions, so it renders off-screen without the app.
+struct StyleEnrollmentContent: View {
+    let kind: VoiceStyleKind
+    let micName: String
+    let seconds: Int
+    let inputLevel: Float
+    let peakHold: Float
+    let clipped: Bool
+    let isRecording: Bool
+    let progress: Double
+    let message: String?
+    /// This style on the mic in use (nil before the controller knows).
+    let row: VoiceStyleRow?
+    /// His own voice is trained on this mic (styles are checked against it).
+    let ownerTrained: Bool
+    /// The recording just made is being checked (a few seconds); nothing is saved yet.
+    var checking = false
+    var problem: String? = nil
+    let start: () -> Void
+    let cancel: () -> Void
+    let delete: () -> Void
+
+    private let script = """
+    "Okay, so here's where I've got to today. I spent most of the morning going through emails \
+    and tidying up the project notes, and there are still a couple of things I want to check \
+    before we send anything out."
+    """
+
+    private var recorded: Bool { row?.recorded ?? false }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Record a speaking style: \(kind.title)").font(.title2).bold()
+            Text("It records \(seconds) seconds of you talking this way, so Solo still recognises you when you sound like this. "
+                 + "The recording stays on this Mac; delete it any time here or in Settings.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "person.wave.2").frame(width: 22).accessibilityHidden(true)
+                    Text(kind.instruction).bold()
+                }
+                Text("Talk about anything for the whole \(seconds) seconds, or read this:")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(script).font(.callout).italic()
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.1)))
+
+            VStack(alignment: .leading, spacing: 4) {
+                MicLevelRow(label: "Mic", level: inputLevel, peakHold: peakHold, clipped: clipped)
+                (Text("Recording from ") + Text(micName).bold()
+                    + Text(verbatim: ". Each mic has its own styles. Nobody else talking, please."))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if isRecording {
+                ProgressView(value: progress) {
+                    Text("Recording... keep talking this way")
+                }
+            }
+            if let message {
+                Text(message).font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            // The style's state, unless the message just said it.
+            if let row, row.recorded, !isRecording, message == nil {
+                (Text("This style: ").font(.callout) + Text(row.line).font(.callout).foregroundColor(row.color))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !ownerTrained {
+                Text("Record \(SoloText.myVoice) on this mic first: styles are checked against it.")
+                    .font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let problem {
+                Text(problem).font(.caption).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                if recorded && !isRecording {
+                    Button("Delete this style", role: .destructive, action: delete)
+                        .disabled(checking || problem != nil)
+                }
+                Spacer()
+                if isRecording {
+                    Button("Cancel", action: cancel)
+                } else {
+                    Button(recorded ? "Record again" : "Start recording", action: start)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!ownerTrained || checking || problem != nil)
                 }
             }
         }

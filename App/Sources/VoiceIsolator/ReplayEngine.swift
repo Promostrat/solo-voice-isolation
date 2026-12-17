@@ -23,6 +23,11 @@ struct ReplayInput {
     /// his voice); the speaker gate configurations use them, as live. And how many are trained.
     var otherVoices: [OtherVoiceRef] = []
     var otherVoicesTrained = 0
+    /// His speaking styles on that mic (1.7.0) that pass their guards, as the live gate uses them,
+    /// and how many are recorded there. The speaker gates and the who-is-speaking labels score him
+    /// as the best of his training and these, as live.
+    var ownerStyles: [OwnerStyleRef] = []
+    var ownerStylesRecorded = 0
     var current: ReplaySettings
     var models: ModelFiles          // existing app models (DPDFNet, VoxLock)
 }
@@ -37,7 +42,7 @@ enum ReplayEngine {
         var missing: [String] {
             var m: [String] = []
             if !speechDetector { m.append("speech detector (Silero VAD)") }
-            if !speakerMatch { m.append("voice matcher (WeSpeaker)") }
+            if !speakerMatch { m.append("voice matcher (\(SpeakerModelSpec.current.displayName))") }
             if !transcription { m.append("transcription (Parakeet v3)") }
             return m
         }
@@ -213,7 +218,8 @@ private struct Job {
         }
         let status = ReplayEngine.modelStatus()
         if !status.missing.isEmpty {
-            warnings.append("Missing models: \(status.missing.joined(separator: ", ")). Those parts were skipped or replaced by simpler level-based methods (see Method notes). To get them, run `scripts/fetch-replay-models.sh` in the app's source folder, then create another report.")
+            warnings.append("Missing models: \(status.missing.joined(separator: ", ")). Those parts were skipped or replaced by simpler level-based methods (see Method notes). To get them, run `scripts/fetch-replay-models.sh` in the app's source folder, then create another report."
+                + (status.speakerMatch ? "" : " The voice matcher ships inside the app, so if it is missing, reinstall the app."))
         }
 
         // 1. Speech segments.
@@ -335,7 +341,7 @@ private struct Job {
             embedder = SpeakerEmbedder(model: ReplayModels.speaker, threads: ReplayEngine.modelThreads)
             if embedder == nil {
                 Diag.error("replay: voice matcher model failed to load")
-                warnings.append("The voice matcher model is present but failed to load, so voices were told apart by loudness instead. Re-run `scripts/fetch-replay-models.sh`.")
+                warnings.append("The voice matcher model is present but failed to load, so voices were told apart by loudness instead. Reinstall the app.")
             }
         }
         if let embedder {
@@ -355,6 +361,10 @@ private struct Job {
 
         if let embedder, let profile {
             let reference = profile.embedding
+            // His score: his training, or the best of it and his speaking styles, each style only
+            // from its bar (`GateRules.ownerScore`, as live; 1.7.0).
+            let styles = input.ownerStyles.filter { $0.embedding.count == reference.count }
+            var sims = [Float](repeating: 0, count: styles.count + 1)
             labelMethod = "voice match"
             for i in segments.indices where segments[i].range.count >= minSamples {
                 if i % 4 == 0, isCancelled() { return false }
@@ -362,11 +372,15 @@ private struct Job {
                 let r = segments[i].range
                 let lo = r.lowerBound / ratio, hi = min(raw16.count, r.upperBound / ratio)
                 guard let e = embedder.embedding(raw16[lo..<hi]) else { continue }
-                let sim = SpeakerEmbedder.cosine(e, reference)
+                sims[0] = SpeakerEmbedder.cosine(e, reference)
+                for (k, st) in styles.enumerated() { sims[k + 1] = SpeakerEmbedder.cosine(e, st.embedding) }
+                let sim = GateRules.ownerScore(sims).value
                 segments[i].similarity = sim
                 segments[i].who = sim >= profile.threshold ? .you : .others
             }
-            notes.append(String(format: "Voices told apart by voice match (WeSpeaker embeddings, cosine similarity to your voice reference; %.2f or more = you, your personal threshold). Your reference is the average of %d overlapping 1.5 s windows of your training's speech; the threshold is the 10th percentile of your own 1 s training windows (each matched against the windows that don't overlap it) minus %.2f, kept between %.2f and %.2f. Stretches shorter than 0.6 s are not labelled.", profile.threshold, profile.referenceWindows, VoiceProfile.thresholdMargin, VoiceProfile.thresholdFloor, VoiceProfile.thresholdCeiling))
+            notes.append(String(format: "Voices told apart by voice match (%@ embeddings, cosine similarity to your voice reference%@; %.2f or more = you, your personal threshold). Your reference is the average of %d overlapping 1.5 s windows of your training's speech; the threshold is the 10th percentile of your own 1 s training windows (each matched against the windows that don't overlap it) minus %.2f, kept between %.2f and %.2f. Stretches shorter than 0.6 s are not labelled.", SpeakerModelSpec.current.displayName,
+                                styles.isEmpty ? "" : String(format: ", or to one of your %d speaking styles where that is closer and at least %.2f", styles.count, GateRules.styleBar),
+                                profile.threshold, profile.referenceWindows, VoiceProfile.thresholdMargin, VoiceProfile.thresholdFloor, VoiceProfile.thresholdCeiling))
             let sep = ReplayEngine.separability(you: segments.filter { $0.who == .you }.compactMap(\.similarity),
                                                 others: segments.filter { $0.who == .others }.compactMap(\.similarity),
                                                 threshold: profile.threshold)
@@ -458,7 +472,10 @@ private struct Job {
                     { VoiceProfileStore.loadOrBuild(sample: sample, embedder: e, vadModel: ReplayModels.hasVAD ? ReplayModels.vad : nil) }
                 }
                 if case var .success(ref) = VoiceGate.reference(sample48k: sample, voiceProfile: profile) {
-                    if kind == .speaker { ref.others = input.otherVoices } // as live (1.5.0)
+                    if kind == .speaker {
+                        ref.others = input.otherVoices // as live (1.5.0)
+                        ref.styles = input.ownerStyles // as live (1.7.0)
+                    }
                     gate = VoiceGate(kind: kind, reference: ref, detector: detector, embedder: embedder)
                 }
                 if gate == nil {
@@ -776,7 +793,7 @@ private struct Job {
         - **Mic:** \(input.micName)
         - **Audio replayed:** \(Self.clock(seconds)) of your most recent dictation
         - **Your settings:** \(Self.describe(input.current)), output gain \(Self.signed(input.current.outputGainDB)) dB, voice training for this mic: \((input.voiceSample48k ?? []).isEmpty ? "none" : "yes")
-        \(voiceMatchLine())\(otherVoicesLine())
+        \(voiceMatchLine())\(otherVoicesLine())\(stylesLine())
         """
     }
 
@@ -788,7 +805,18 @@ private struct Job {
         if used < input.otherVoicesTrained {
             line += " Not used: \(input.otherVoicesTrained - used) (not checked yet, sounding too like you, or no profile of your voice)."
         }
-        return line + " Who-is-speaking labels below still use your voice match alone.\n"
+        return line + " Who-is-speaking labels below still use your voice match alone (your training and speaking styles, without the colleagues).\n"
+    }
+
+    /// His speaking styles (1.7.0): how many are recorded, and how many the speaker gates used.
+    func stylesLine() -> String {
+        guard input.ownerStylesRecorded > 0 else { return "" }
+        let used = input.ownerStyles.count
+        var line = "- **Speaking styles:** \(input.ownerStylesRecorded) recorded on this mic, \(used) used here, as live (you score as the best of your training and these; a style counts from \(String(format: "%.2f", GateRules.styleBar)))."
+        if used < input.ownerStylesRecorded {
+            line += " Not used: \(input.ownerStylesRecorded - used) (not checked yet, not sounding like your training, too close to a colleague, or no profile of your voice)."
+        }
+        return line + "\n"
     }
 
     /// The threshold used and the training quality score, always printed.
