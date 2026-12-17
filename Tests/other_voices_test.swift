@@ -105,8 +105,8 @@ enum OtherVoicesTest {
               "threshold rule: low tenth minus 0.10, between 0.35 and 0.40")
         check(t.firstMatchBarWithOthers == 0.22, "first-match bar with colleagues 0.22 (tested 0.217)")
         check(t.vetoMargin == -0.05 && t.confirmationLapseWindows == 2, "veto margin -0.05 and lapse 2, as tested")
-        check(t.tooLikeOwner == 0.75 && t.maxOwnerVetoShare == 0.02, "colleague guards 0.75 / 2% (pending M5)")
-        check(t.styleMinLikeness == 0.45 && t.maxStyleShare == 0.02, "style guards: likeness 0.45 (placeholder), shares 2%")
+        check(t.tooLikeOwner == 0.75 && t.maxOwnerVetoShare == 0.02, "colleague guards 0.75 / 2% (ruling R11)")
+        check(t.styleMinLikeness == 0.45 && t.maxStyleShare == 0.02, "style guards: likeness 0.45 (ruling R9), shares 2%")
         check(t.styleMinLikeness >= 0.322 + 0.10, "a style must be at least 0.10 more like him than his most similar colleague (0.322)")
         // GateRules reads them from the spec (one place to change them).
         check(GateRules.otherVoiceMargin == t.vetoMargin && GateRules.confirmationLapseWindows == t.confirmationLapseWindows
@@ -197,6 +197,15 @@ enum OtherVoicesTest {
         let c3 = colleague("c3", e3)
         check(GateRules.styleUse(style: clean, main: main, usableColleagues: [c3], threshold: thr) == .usable, "a clean style is used")
         check(GateRules.styleUse(style: clean, main: main, usableColleagues: [], threshold: thr) == .usable, "a clean style, no colleagues: used")
+        // A style whose reference isn't all numbers (a broken model output) can't be checked (chunk 1 review, minor 2).
+        var broken = clean
+        broken.embedding[1] = .nan
+        check(GateRules.styleUse(style: broken, main: main, usableColleagues: [c3], threshold: thr) == .wrongSize,
+              "a style with a non-finite number: refused as unusable")
+        var brokenWindow = clean
+        brokenWindow.windows[0][0] = .infinity
+        check(GateRules.styleUse(style: brokenWindow, main: main, usableColleagues: [c3], threshold: thr) == .wrongSize,
+              "a style with a non-finite check window: refused")
 
         // (a) Not him: likeness to his main training under styleMinLikeness (pinned at the boundary).
         func atCos(_ c: Float) -> [Float] { var v = [Float](repeating: 0, count: 8); v[0] = c; v[2] = (1 - c * c).squareRoot(); return v }

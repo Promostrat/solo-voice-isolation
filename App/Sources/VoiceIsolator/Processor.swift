@@ -98,10 +98,19 @@ final class ModelCache {
 
     /// The voice matcher (`SpeakerModelSpec.current`), logged by name either way. Missing or
     /// failing: nil, and the gate modes say loudly that other voices are NOT being removed.
+    private static let missingSpeakerLock = NSLock()
+    private static var missingSpeakerLogged = false
+
     static func loadSpeaker(_ m: ModelFiles) -> SpeakerEmbedder? {
         let spec = SpeakerModelSpec.current
         guard let url = m.speaker else {
-            Diag.note("voice matcher FAILED to load: \(spec.fileName) is missing from the app")
+            // Once per run: every gate rebuild asks again (chunk 1 review, minor 5). The gate modes'
+            // own loud warning stays up the whole time.
+            missingSpeakerLock.lock()
+            let first = !missingSpeakerLogged
+            missingSpeakerLogged = true
+            missingSpeakerLock.unlock()
+            if first { Diag.note("voice matcher FAILED to load: \(spec.fileName) is missing from the app") }
             return nil
         }
         let embedder = makeBoosted("voice matcher") { SpeakerEmbedder(model: url, threads: gateThreads) }
@@ -298,6 +307,10 @@ final class Processor {
     /// and updating them never allocates on the processing thread.
     private var liveHistogram = [Int](repeating: 0, count: VoiceGate.histogramBins)
     private var liveStyleWins = [Int](repeating: 0, count: VoiceGate.maxOwnerStyles + 1)
+    /// `currentStats()`'s own copies of those (its lock, never the processing thread's).
+    private let snapshotLock = NSLock()
+    private var snapHistogram = [Int](repeating: 0, count: VoiceGate.histogramBins)
+    private var snapStyleWins = [Int](repeating: 0, count: VoiceGate.maxOwnerStyles + 1)
     /// Bumped when a background voice training check finishes, so the gate is rebuilt.
     private var profileReadyVersion = 0
     private var running = false
@@ -381,13 +394,19 @@ final class Processor {
     }
 
     func currentStats() -> Stats {
+        // Under the processing thread's lock only fixed-size copies into storage of the caller's
+        // side (no allocation while the processing thread may be waiting); the arrays handed out
+        // are made after the lock is released (chunk 1 review, minor 6).
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
         lock.lock()
-        defer { lock.unlock() }
         var s = stats
-        // Fresh copies (made on the caller's thread), so the processing thread's buffers stay
-        // unshared and are never copied there.
-        s.matchHistogram = liveHistogram.withUnsafeBufferPointer { Array($0) }
-        s.styleWins = liveStyleWins.withUnsafeBufferPointer { Array($0) }
+        for i in snapHistogram.indices { snapHistogram[i] = liveHistogram[i] }
+        for i in snapStyleWins.indices { snapStyleWins[i] = liveStyleWins[i] }
+        lock.unlock()
+        // Fresh copies (never sharing the snapshot buffers, so the next snapshot writes in place).
+        s.matchHistogram = snapHistogram.withUnsafeBufferPointer { Array($0) }
+        s.styleWins = snapStyleWins.withUnsafeBufferPointer { Array($0) }
         if s.matchHistogram.allSatisfy({ $0 == 0 }) {
             s.matchHistogram = []
             s.styleWins = []

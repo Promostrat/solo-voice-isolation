@@ -99,6 +99,18 @@ enum VoiceGateTest {
               let detector = SpeechDetector(model: models.appendingPathComponent("silero_vad.onnx")) else {
             print("FAIL: models"); exit(1)
         }
+        // A model file of another size than the current matcher's is refused, never used (chunk 1
+        // review, Important 1): TitaNet loaded as if it had to give 256 numbers, and the ResNet
+        // speaker.onnx (an old dev checkout's copy, if present) as if it were TitaNet.
+        check(SpeakerEmbedder(model: models.appendingPathComponent(SpeakerModelSpec.current.fileName), threads: 1, expectedDim: 256) == nil,
+              "a model of another size is refused")
+        let resnet = models.appendingPathComponent("speaker.onnx")
+        if FileManager.default.fileExists(atPath: resnet.path) {
+            check(SpeakerEmbedder(model: resnet, threads: 1, expectedDim: SpeakerModelSpec.current.dim) == nil,
+                  "the ResNet speaker.onnx under TitaNet's size is refused")
+        } else {
+            print("note: no ResNet speaker.onnx beside the models, so that refusal isn't checked here")
+        }
         func profile(_ x: [Float]) -> VoiceProfile {
             guard case let .success(p) = VoiceProfile.build(sample48k: Array(x.prefix(48000 * 30)), embedder: embedder, detector: detector) else {
                 print("FAIL: profile"); exit(1)
@@ -280,7 +292,7 @@ enum VoiceGateTest {
         let colStyledWith = run(.speaker, styledWith, colTest, models: models, embedder: embedder)
         print(String(format: "colleague file open with the style: %.1f%% (untrained; %.1f%% without the style), %.1f%% trained (%.1f%% without)",
                      colStyled.open * 100, colAlone.open * 100, colStyledWith.open * 100, colRejected.open * 100))
-        check(colStyled.open <= colAlone.open + 0.005, "the colleague leaks no more with the style (untrained), within 0.5 points")
+        check(colStyled.open <= colAlone.open + 0.005, "sanity only (untrained colleague leaks almost everything anyway): no more with the style, within 0.5 points")
         check(colStyledWith.open <= colRejected.open + 0.005, "the colleague leaks no more with the style (trained), within 0.5 points")
         let meStyled = run(.speaker, styled, me, models: models, embedder: embedder)
         check(meStyled.open >= meAlone.open - 0.005, "his normal speech keeps what it kept without the style")

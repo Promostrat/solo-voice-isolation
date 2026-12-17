@@ -202,7 +202,8 @@ enum GateRules {
     /// first-word loss 63 -> 25 ms per start (14 -> 5 of 68 starts losing 100 ms or more); an
     /// untrained visitor's leak 0.98 -> 1.23 s per 35 s, against 1.97 s if the hold were kept.
     /// 1.7.0: from `SpeakerModelSpec.current`. That evidence is ResNet's (0.30); TitaNet-small
-    /// scores lower, and the harness's 0.30 was 0.217 in raw TitaNet scores, so 0.22 (pending M2).
+    /// scores lower, and the harness's 0.30 was 0.217 in raw TitaNet scores, so 0.22 (ruling R8: no trained
+    /// colleague's first window passed at 0.20 to 0.30 on his real recordings).
     static let firstMatchThresholdWithOthers: Float = SpeakerModelSpec.current.firstMatchBarWithOthers
 
     /// The similarity a voice match needs to count as him. `bar` defaults to the current model's
@@ -245,7 +246,7 @@ enum GateRules {
     /// used; with the confirmation rule (`step`) its harm to him measured small (review round 2:
     /// a 30%-him profile kept 96.4% / 88.3% of his speech with a colleague 6 / 3 dB under him,
     /// against 96.9% / 88.3% with a clean one).
-    /// 1.7.0: from `SpeakerModelSpec.current` (0.75 pending M5, tuned on ResNet).
+    /// 1.7.0: from `SpeakerModelSpec.current` (0.75 tuned on ResNet, kept for TitaNet by ruling R11).
     static let tooLikeOwner: Float = SpeakerModelSpec.current.tooLikeOwner
 
     /// Backstop: his own training windows (1 s, each with its leave-one-out similarity to his
@@ -330,7 +331,8 @@ enum GateRules {
     /// Share of a colleague's windows a style may credit, or of a style's windows a colleague may
     /// mute (2%, as for colleagues).
     static let maxStyleShare: Float = SpeakerModelSpec.current.maxStyleShare
-    /// A style less like his main training than this isn't him (placeholder 0.45, pending M3).
+    /// A style less like his main training than this isn't him (0.45, ruling R9: his most similar colleague
+    /// 0.322, his weakest real style 0.594).
     static let styleMinLikeness: Float = SpeakerModelSpec.current.styleMinLikeness
 
     /// One of his speaking styles as the guards see it: its id (the style's kind, never a name),
@@ -351,7 +353,8 @@ enum GateRules {
         case givesCredit(String, Float)
         /// (c) This share of the style's own windows would be vetoed by the colleague (id).
         case mutedBy(String, Float)
-        /// Another size than his main training (or a colleague's), or no check windows: can't be checked.
+        /// Another size than his main training (or a colleague's), no check windows, or a number that
+    /// isn't finite (a broken model output): can't be checked.
         case wrongSize
     }
 
@@ -364,6 +367,7 @@ enum GateRules {
         guard n > 0, n == main.embedding.count, !style.windows.isEmpty,
               style.windows.count == style.windowSimilarities.count,
               style.windows.allSatisfy({ $0.count == n }),
+              style.embedding.allSatisfy(\.isFinite), style.windows.allSatisfy({ $0.allSatisfy(\.isFinite) }),
               usableColleagues.allSatisfy({ $0.embedding.count == n })
         else { return .wrongSize }
         let like = likeness(style.embedding, main.embedding)
