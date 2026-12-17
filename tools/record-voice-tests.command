@@ -38,24 +38,37 @@ echo "${bold}Solo voice tests${off}: ${#CLIPS} clips from \"$MIC\", saved to:"
 echo "  $OUT"
 echo
 echo "Sit at your desk as usual. For each clip: a 3-second countdown, then read anything on screen"
-echo "in the style shown until the timer ends. After each one: Enter = next, r = redo, q = quit."
+echo "in the style shown until the timer ends. While recording, r restarts the clip. After each one:"
+echo "Enter = next, r = redo, q = quit. Clips already in the folder are skipped."
 echo
 read -k1 "?Press any key to start. "
 echo
 
-record() {  # name seconds file
-  local secs=$2 file=$3
-  for n in 3 2 1; do printf "\r  Starting in ${bold}%d${off}...   " $n; sleep 1; done
-  "$SOX" -q -t coreaudio "$MIC" -c 1 -r 48000 -b 24 "$file" trim 0 "$secs" 2>/dev/null &
-  local pid=$!
-  local start=$SECONDS
-  while kill -0 $pid 2>/dev/null; do
-    local left=$(( secs - (SECONDS - start) )); (( left < 0 )) && left=0
-    printf "\r  ${red}● RECORDING${off}  ${bold}%2d s${off} left   " $left
-    sleep 0.25
+flush() {  # drop any keys pressed while we weren't asking (stops stacked Enters)
+  local junk; while read -t 0 -k1 junk; do :; done
+}
+
+record() {  # name seconds file; r while recording restarts it, other keys are ignored
+  local secs=$2 file=$3 key
+  while true; do
+    flush
+    for n in 3 2 1; do printf "\r  Starting in ${bold}%d${off}...                    " $n; sleep 1; done
+    "$SOX" -q -t coreaudio "$MIC" -c 1 -r 48000 -b 24 "$file" trim 0 "$secs" 2>/dev/null &
+    local pid=$! start=$SECONDS restart=0
+    while kill -0 $pid 2>/dev/null; do
+      local left=$(( secs - (SECONDS - start) )); (( left < 0 )) && left=0
+      printf "\r  ${red}● RECORDING${off}  ${bold}%2d s${off} left  ${dim}(r = restart)${off}   " $left
+      if read -t 0.25 -k1 key && [[ "$key" == [rR] ]]; then
+        kill $pid 2>/dev/null; wait $pid 2>/dev/null; rm -f "$file"; restart=1
+        printf "\r  Restarting...                                        \n"; break
+      fi
+    done
+    (( restart )) && continue
+    wait $pid
+    printf "\r  ${green}Done.${off}                                         \n"
+    flush
+    return
   done
-  wait $pid
-  printf "\r  ${green}Done.${off}                              \n"
 }
 
 level() {  # file -> "RMS -xx dBFS, peak -yy dBFS"
@@ -72,13 +85,14 @@ for entry in "${CLIPS[@]}"; do
     echo "${bold}Clip $i of ${#CLIPS}: $name${off} ($secs s)"
     echo "  $what"
     if [ -f "$file" ]; then
-      read -k1 "ans?  Already recorded. r = record again, any other key = keep it and skip: "; echo
-      [ "$ans" = "r" ] || break
-    else
-      read -k1 "?  Press any key when ready. "; echo
+      echo "  ${dim}Already recorded: skipped (delete the file to record it again).${off}"
+      break
     fi
+    flush
+    read -k1 "?  Press any key when ready. "; echo
     record "$name" "$secs" "$file"
     echo "  ${dim}$(level "$file")${off}"
+    flush
     read -k1 "ans?  Enter = next, r = redo, q = quit: "; echo
     case "$ans" in
       r|R) continue ;;
