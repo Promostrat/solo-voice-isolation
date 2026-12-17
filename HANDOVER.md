@@ -81,8 +81,8 @@ Last audited: v1.7.1 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, Mac
 - Real-voice validation — needs Caleb's enrolment and office use — since 2026-12-10
 ### Still to build
 1. **18 Dec:** line up `~/Library/Logs/netlog/<date>.csv` (`tools/netlog/`, LaunchAgent every 5 min 06:00-22:59
-   until 19 Dec; `install.sh --remove`) with Raycast's slow dictations: office uplink suspected. Speed Test
-   Raycast commands in `tools/raycast/` (live in his iCloud Drive/Raycast).
+   until 19 Dec; `install.sh --remove`) with Raycast's slow dictations: office uplink suspected. Speed Test (Ookla, Quick or
+   Thorough) Raycast command in `tools/raycast/` (live in his iCloud Drive/Raycast).
 2. **Next:** read his 1.7.0 dictation lines ("voice match median ... matched as ...") after a day of use; re-record
    styles on a T-shirt day (17 Dec clips were muffled by a shirt collar). Loudness as evidence: parked, needs
    colleague recordings at known distances.
