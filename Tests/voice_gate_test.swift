@@ -303,6 +303,39 @@ enum VoiceGateTest {
         let swappedStyleOut = run(.speaker, styled, me, models: models, embedder: embedder, swapStyles: [])
         check(swappedStyleOut.output == meAlone.output, "styles swapped out to none: identical to never having them (1.4.2 bytes)")
 
+        // A session whose gate is replaced mid-way (1.7.0 chunk 2, controller's ask): gate A with no
+        // styles on his normal speech, then gate B with the mumbled style on his mumbled speech. The
+        // tallies add up as the processor adds them (`addMatchTallies` into fixed session arrays), the
+        // app books the wins to the slots they were won in (`StyleWinTally`), and the session-ended
+        // line (`VoiceMatchSummary`) counts every window of both gates.
+        func gateRun(_ r: VoiceGate.Reference, _ x: [Float]) -> VoiceGate {
+            guard let live = LiveSpeechDetector(model: models.appendingPathComponent("silero_vad.onnx")),
+                  let g = VoiceGate(kind: .speaker, reference: r, detector: live, embedder: embedder) else {
+                print("FAIL: gate"); exit(1)
+            }
+            var i = 0
+            while i + 3840 <= x.count { _ = g.process(Array(x[i..<i + 3840])); i += 3840 }
+            return g
+        }
+        var sessionHistogram = [Int](repeating: 0, count: VoiceGate.histogramBins)
+        var sessionWins = [Int](repeating: 0, count: VoiceGate.maxOwnerStyles + 1)
+        var tally = StyleWinTally(slots: [])
+        let gateA = gateRun(ref, me)
+        gateA.addMatchTallies(histogram: &sessionHistogram, wins: &sessionWins)
+        tally.reslot([.mumbling], cumulative: sessionWins) // the app pushes the style; the processor rebuilds
+        let gateB = gateRun(styled, meMumbled)
+        gateB.addMatchTallies(histogram: &sessionHistogram, wins: &sessionWins)
+        let totals = tally.totals(cumulative: sessionWins)
+        check(sessionHistogram.reduce(0, +) == gateA.embeddingsRun + gateB.embeddingsRun,
+              "the session histogram holds every window of both gates (\(gateA.embeddingsRun) + \(gateB.embeddingsRun))")
+        check(totals.training == gateA.styleWins[0] + gateB.styleWins[0], "training wins from both gates")
+        check(totals.styles[.mumbling, default: 0] == gateB.styleWins[1] && gateB.styleWins[1] > 0,
+              "mumbling wins only from the gate that had it (\(gateB.styleWins[1]))")
+        let line = VoiceMatchSummary.line(histogram: sessionHistogram, wins: totals)
+        print("session line across a replaced gate:\(line)")
+        check(line.contains("over \(gateA.embeddingsRun + gateB.embeddingsRun) windows") && line.contains("mumbling"),
+              "the session-ended line counts both gates and names the style")
+
         if failures > 0 {
             print("voice_gate_test: \(failures) failure(s)")
             exit(1)

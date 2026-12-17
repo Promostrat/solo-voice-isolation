@@ -39,7 +39,7 @@ grep -q "firstMomentsWindowDB: Float = 9" "$W/VoiceGate142.swift" || { echo "FAI
 LIBS=(sherpa-onnx-c-api sherpa-onnx-core sherpa-onnx-fst sherpa-onnx-fstfar sherpa-onnx-kaldifst-core kaldi-decoder-core kaldi-hmm-gmm-core kaldi-native-fbank-core kaldi-native-io-core kissfft-float ssentencepiece_core utf8proc onnxruntime)
 swiftc -O -parse-as-library -I "$W/mod" \
   "$V/SpeakerModel.swift" "$V/VoiceGate.swift" "$V/VoiceProfile.swift" "$V/SherpaModels.swift" "$V/Denoisers.swift" "$V/MicMeter.swift" \
-  "$V/GateRules.swift" "$V/OtherVoices.swift" "$W/VoiceGate142.swift" "$ROOT/Tests/voice_gate_test.swift" \
+  "$V/GateRules.swift" "$V/OtherVoices.swift" "$V/SoloText.swift" "$V/VoiceStyles.swift" "$W/VoiceGate142.swift" "$ROOT/Tests/voice_gate_test.swift" \
   -L "$ROOT/App/Vendor/sherpa-onnx/lib" ${LIBS/#/-l} -lc++ -framework AVFoundation \
   -o "$W/voice_gate_test"
 "$W/voice_gate_test" "$ROOT/App/Vendor/models" "$W"
