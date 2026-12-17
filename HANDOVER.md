@@ -1,26 +1,26 @@
 # Solo - Voice Isolation Utility (Promostrat fork of mac-voice-isolator): handover
 
-Last audited: v1.6.3 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, MacBook Pro)
+Last audited: v1.7.0 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, MacBook Pro)
 
 ## Start here
 - **What this is:** Caleb's fork of `ilirhushi/mac-voice-isolator`, renamed **Solo** in 1.6.0: a menu bar app plus
   CoreAudio virtual mic ("Solo Microphone (Isolated)") that removes other voices (VoxLock / voice gates trained on
   his voice) and noise (DPDFNet) locally. Purpose: clean input for Raycast Dictation in a shared office.
-- **State right now (17 Dec, 11:49):** **Solo 1.6.3 installed** (F18 tail-saver no longer trips on a slow Raycast:
-  a still-up indicator is watched 60 s; his press during the watch passes; off/on re-arms). Before: **1.6.2** on the MacBook Pro, in daily use with Raycast on "Solo
-  Microphone (Isolated)". 1.6.2: when the driver's 'viUs' count reads back nil (after an app-only install) macOS's
-  reader list decides; status names Zoom and Google Chrome (Meet). 1.6.1: no false "Mac busy" on switch-overs; status
-  "Ready · mic" (grey) or "<App> listening · mic"; `scripts/install.sh --app-only` (no password, always rebuilds).
-  - **Colleagues:** both in use: nearby colleague (fair) and the desk colleague's new 16 Dec recording (good, 0.65).
-    Offline test (held-out halves of the training clips, shipped gate code): the desk colleague leaks ~0.8 s per 35 s
-    whether trained or not (all at phrase starts, on loudness before any voice match; his best match 0.34 vs threshold
-    0.43); training him costs the owner nothing (no vetoes, first-word loss unchanged). Continual learning: tested
-    15 Dec, not worth building.
+- **State right now (17 Dec, 15:45):** **Solo 1.7.0 installed** (app-only) on the MacBook Pro, in daily use with
+  Raycast on "Solo Microphone (Isolated)". 1.7.0: voice matcher is NeMo TitaNet-small (`speaker-titanet-small.onnx`,
+  192-dim, ~1/4 the CPU of ResNet34); profiles in `profiles-titanet-small/` (1.6.3's top-level files untouched, so
+  rollback = install 1.6.3); six **speaking styles** (dictating, mumbling, chewing, tired, drinking, bursts) scored
+  by closest match, a style counting only from 0.42. His six Desktop clips were imported: all six in use (bursts
+  "poor", most of it gaps). Offline: his speech let through ~70% (1.6.3) to ~96%, colleague/untrained leaks unchanged.
+  Plan, measurements and rulings R1-R13: `docs/superpowers/plans/2026-12-17-voice-match-1.7.0.md`.
+  - **Live values:** his training fair (median 0.61, low 0.47), threshold 0.37 (rule low-0.10, 0.35-0.40); first
+    match 0.22 with colleagues; veto -0.05; lapse 2; onset 9 dB; both colleagues in use (likeness 0.32 and 0.18).
+    Settings: Hollyland gain 5, mono, NC off, noise filter off, 0 dB. The raw mic clips often (mic gain, not Solo).
+  - 1.6.1-1.6.3: no false "Mac busy"; status "<App> listening · mic"; macOS reader list when the driver count is nil;
+    F18 tail-saver watches a slow Raycast 60 s, off/on re-arms. `scripts/install.sh --app-only` (no password).
   - Installing with the driver from a session needs a `sudo -A` shim plus `SUDO_ASKPASS` (see project memory).
-  - His settings carried from 1.5.0: Hollyland gain 5, mono, NC off; training "fair", threshold 0.43; one colleague
-    in use as an other voice, the desk colleague's recording poor and unused (names only in the app's local data).
-  - **F18 tail-saver** and gate settings as in 1.5.0 (onset 9 dB, veto margin -0.05, lapse after 2 vetoed windows,
-    first match 0.30 with colleagues).
+  - Raycast's own slowness (16-17 Dec): its streaming transcription stalls ("streaming_incomplete_with_speech") and
+    falls back to upload, 7-44 s; Caleb reported it to Raycast. Not Solo.
 - **The Solo rebrand (1.6.0), all per Caleb's 15 Dec decisions in `docs/ideas.md`:** visible names only (bundle ID
   `agency.prompt-digital.VoiceIsolator`, Application Support folder, driver UID, executable, log subsystem and the
   upstream attribution unchanged, so permissions and training survive); icon 1C as vector (`tools/make_icon.swift`);
@@ -52,6 +52,8 @@ Last audited: v1.6.3 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, Mac
 
 ## Roadmap
 ### Built
+- TitaNet-small matcher, speaking styles (training window "What to record", Settings styles list, import script),
+  voice-match summary in the session line (v1.7.0)
 - 1.6.1-1.6.3: no false Mac busy, status names the listening app, --app-only install, macOS reader list when the
   driver count is missing, F18 tail-saver survives a slow Raycast
 - Solo rebrand: names, vector icon, menu bar glyph, native panel and Settings, installer Raycast guard, login-item move, off-screen renders (v1.6.0)
@@ -75,8 +77,10 @@ Last audited: v1.6.3 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, Mac
 ### Blocked
 - Real-voice validation — needs Caleb's enrolment and office use — since 2026-12-10
 ### Still to build
-1. **Next:** install and check Solo 1.6.0 (above); then "Check my setup" (docs/ideas.md) if the readout and report stay ambiguous.
-2. Reconsider the default mode: the Speaker gate is unproven on his real voice (first report: voice match unreliable).
+1. **Next:** read his 1.7.0 dictation lines ("voice match median ... matched as ...") after a day of use; re-record
+   styles on a T-shirt day (17 Dec clips were muffled by a shirt collar). Loudness as evidence: parked, needs
+   colleague recordings at known distances.
+2. "Check my setup" (docs/ideas.md) if the readout and report stay ambiguous.
 3. At the log review: remove the worker-thread raise for the voice-filter path (the gates now run single-threaded on a
    real-time thread, so it only matters there).
 4. Refactor the processing core around the mode his replay report picks (see docs/ideas.md).
@@ -117,7 +121,7 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
   "DEMOTED" and the raw mic covers audio meanwhile.
 - Audio reaches Raycast ~0.5 s behind his voice; the F18 tail-saver covers stops by F18, not by Enter.
 - A colleague replying straight after him gets ~1 s through in every version (1 s match window, 300 ms look-ahead,
-  400 ms hold); shortening those would cost first words. Chewing while dictating makes the voice match doubt him.
+  400 ms hold); shortening those would cost first words.
 - Neural Engine/CoreML route tested 10 Dec: VoxLock runs ~6x slower and outputs NaN; not viable without re-exporting
   the model (days, high risk).
 - Driver and app must be installed together: the new driver shows no mic until the app pings it.
@@ -131,13 +135,9 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 - If Solo Microphone (Isolated) becomes the system default input, pick the Hollyland explicitly in the app.
 
 ## Recent sessions
-- 2026-12-17 (1.6.2 -> 1.6.3): Raycast's transcription got slow (its stream lags; not Solo, Tailscale or Little Snitch);
-  that falsely tripped the F18 tail-saver on 16 Dec 16:49, cutting dictation endings. Tier A NO-GO (press during the
-  watch still held) fixed, installed. Voice clips: normal + mumble done; chewing, tired, drinking, bursts to come.
-- 2026-12-16 (1.6.1 -> 1.6.2): found mic open 2 h+ after app-only install (driver count nil); Caleb's Zoom/Meet test
-  named readers (zoom.us; Chrome helper unnamed); Tier A GO + 2 minors fixed. Next: offline voice-robustness tests once
-  Caleb records 6 clips with `tools/record-voice-tests.command` (copy on his Desktop; clips in ~/Desktop/Solo voice
-  tests: normal, mumble, chewing, tired, drinking, dictation bursts; raw Wireless mic, never in the repo).
+- 2026-12-17 (1.6.2 -> 1.7.0): 1.6.3 F18 tail-saver vs slow Raycast; six style clips recorded; offline test of four
+  ideas (styles + TitaNet built; loudness parked; phrase weighing dropped); measurements M1-M6 and style bar 0.42;
+  two Tier A chunks (GO with fixes), rehearsal on a copy of his data, installed and clips imported 15:45.
 - Older sessions: git log and docs/fork/CHANGES.md.
 
 ## Open questions
