@@ -43,7 +43,7 @@ struct OtherVoicesPart: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !modeUsesThem {
-                Text("Only the speaker gates use these. You're on \(modeTitle), so they aren't used right now.")
+                Text(SoloText.stylesNotUsedByMode(modeTitle))
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }

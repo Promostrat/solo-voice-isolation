@@ -11,7 +11,8 @@ downloads, and release builds include, the following third-party components.
 | [DPDFNet](https://github.com/ceva-ip/DPDFNet) (`dpdfnet2_48khz_hr.onnx`) | Background noise removal model | Apache-2.0 |
 | [VoxLock](https://github.com/arbazsiddiqui/voxlock) (`enroll.onnx`, `chunk_int8.onnx`) | Target-speaker voice isolation model | Apache-2.0 |
 | [Silero VAD](https://github.com/snakers4/silero-vad) (`silero_vad.onnx`, sherpa-onnx release copy) | Speech detection for the voice gates and the replay report | MIT, Copyright (c) 2020-present Silero Team |
-| [WeSpeaker](https://github.com/wenet-e2e/wespeaker) ResNet34 VoxCeleb (`speaker.onnx`, sherpa-onnx release copy) | Speaker matching for the speaker gate and the replay report | Apache-2.0 |
+| [NVIDIA NeMo](https://github.com/NVIDIA-NeMo/Speech) TitaNet-small (`speaker-titanet-small.onnx`, sherpa-onnx release copy) | Speaker matching for the speaker gate and the replay report (since 1.7.0) | Apache-2.0, NVIDIA ([NeMo licence](https://github.com/NVIDIA-NeMo/Speech/blob/main/LICENSE); no NOTICE file) |
+| [WeSpeaker](https://github.com/wenet-e2e/wespeaker) ResNet34 VoxCeleb (`speaker.onnx`, sherpa-onnx release copy) | Speaker matching, used until 1.6.3, no longer bundled | Apache-2.0 |
 | [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (int8 sherpa-onnx export) | Word counting in the replay report. Not bundled: optional download by `scripts/fetch-replay-models.sh` | CC-BY-4.0, NVIDIA |
 | `sherpa-onnx-c-api.h` (vendored in `App/Sources/CSherpaOnnx`) | C API header | Apache-2.0 |
 

@@ -70,8 +70,10 @@ struct OtherVoiceInfo: Codable, Equatable, Identifiable {
 /// every file owner-only (0600) from its first byte:
 ///   - `other-voices.json`: the list (id, mic hash, label, date, recording fingerprint);
 ///   - `other-voice-48k-<id>.f32`: each recording, raw 48 kHz float, like his training;
-///   - `other-voice-profile-<fingerprint>.json`: each voice profile (written by
-///     `VoiceProfileStore` with the `.other` kind; never shares a name with his own profiles);
+///   - `profiles-titanet-small/other-voice-profile-<fingerprint>.json`: each voice profile (written
+///     by `VoiceProfileStore` with the `.other` kind; never shares a name with his own profiles),
+///     in the voice matcher's own folder since 1.7.0. The 1.6.x profile of the same name at the top
+///     level is kept for a rollback and never read;
 ///   - `other-voices.lock`: held around every change of the list (the app and the command-line
 ///     import may both write); `app-running.lock`: held shared by the app while it runs.
 /// A list that exists but can't be read refuses every change (never treated as empty, which
@@ -90,7 +92,17 @@ struct OtherVoiceStore {
     static let samplePrefix = "other-voice-48k-"
     static let profilePrefix = "other-voice-profile-"
 
+    /// The voice matcher's own profile folder (1.7.0), where `VoiceProfileStore` writes them.
+    var profileDirectory: URL { SpeakerModelSpec.current.profileDirectory(in: directory) }
+
+    /// Its voice profile for the current voice matcher (in `profileDirectory`, 1.7.0).
     func profileURL(sampleKey: String) -> URL {
+        profileDirectory.appendingPathComponent("\(Self.profilePrefix)\(sampleKey).json")
+    }
+
+    /// Its 1.6.x profile at the top level (ResNet). Kept for a rollback to 1.6.3 and never read;
+    /// removed only with the recording (an orphan then).
+    func legacyProfileURL(sampleKey: String) -> URL {
         directory.appendingPathComponent("\(Self.profilePrefix)\(sampleKey).json")
     }
 
@@ -170,8 +182,9 @@ struct OtherVoiceStore {
         }) ?? false
     }
 
-    /// Removes one voice: list entry, recording and cached voice profile. Returns the entry
-    /// removed (nil if unknown, or if the list can't be read: then nothing is touched).
+    /// Removes one voice: list entry, recording and cached voice profiles (the current model's and
+    /// the 1.6.x one, orphaned once the recording is gone). Returns the entry removed (nil if
+    /// unknown, or if the list can't be read: then nothing is touched).
     @discardableResult
     func delete(id: String) -> OtherVoiceInfo? {
         try? locked { () -> OtherVoiceInfo? in
@@ -180,19 +193,28 @@ struct OtherVoiceStore {
             let key = v.sampleKey ?? load(v).map(OtherVoices.sampleKey)
             guard writeIndex(list.filter { $0.id != id }) else { return nil }
             try? FileManager.default.removeItem(at: sampleURL(v))
-            if let key { try? FileManager.default.removeItem(at: profileURL(sampleKey: key)) }
+            if let key {
+                try? FileManager.default.removeItem(at: profileURL(sampleKey: key))
+                try? FileManager.default.removeItem(at: legacyProfileURL(sampleKey: key))
+            }
             return v
         }
     }
 
     /// Removes recordings and profiles the list doesn't name (left by a crash or an old bug),
-    /// and stray temporary files. Only when the list is readable. Returns how many files went.
+    /// and stray temporary files, at the top level and in the voice matcher's profile folder
+    /// (1.7.0). Only when the list is readable. Returns how many files went.
     @discardableResult
     func sweepUnlisted() -> Int {
         (try? locked { () -> Int in
             let list = try readIndex()
             let ids = Set(list.map(\.id))
             let keys = Set(list.compactMap(\.sampleKey))
+            func unlistedProfile(_ name: String) -> Bool {
+                let key = String(name.dropFirst(Self.profilePrefix.count)).replacingOccurrences(of: ".json.tmp", with: "")
+                    .replacingOccurrences(of: ".json", with: "")
+                return name.hasSuffix(".tmp") || !keys.contains(key)
+            }
             var removed = 0
             for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] {
                 var gone = false
@@ -201,13 +223,16 @@ struct OtherVoiceStore {
                         .replacingOccurrences(of: ".f32", with: "")
                     gone = name.hasSuffix(".tmp") || !ids.contains(id)
                 } else if name.hasPrefix(Self.profilePrefix) {
-                    let key = String(name.dropFirst(Self.profilePrefix.count)).replacingOccurrences(of: ".json.tmp", with: "")
-                        .replacingOccurrences(of: ".json", with: "")
-                    gone = name.hasSuffix(".tmp") || !keys.contains(key)
+                    gone = unlistedProfile(name)
                 } else if name == "other-voices.json.tmp" {
                     gone = true
                 }
                 if gone, (try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))) != nil { removed += 1 }
+            }
+            // Colleague profiles only: his own profiles and styles there never start with this prefix.
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: profileDirectory.path)) ?? []
+            where name.hasPrefix(Self.profilePrefix) && unlistedProfile(name) {
+                if (try? FileManager.default.removeItem(at: profileDirectory.appendingPathComponent(name))) != nil { removed += 1 }
             }
             return removed
         }) ?? 0

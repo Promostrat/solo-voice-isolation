@@ -3,7 +3,8 @@
 #   - libASPL (MIT), for the virtual microphone driver
 #   - sherpa-onnx v2.0.3 static libraries for macOS arm64 (Apache-2.0)
 #   - DPDFNet noise model and VoxLock voice isolation model (Apache-2.0)
-#   - Silero VAD (MIT) and WeSpeaker ResNet34 speaker model (Apache-2.0), for the voice gates
+#   - Silero VAD (MIT) and NVIDIA NeMo TitaNet-small speaker model (Apache-2.0), for the voice gates
+#     (TitaNet since 1.7.0; the WeSpeaker ResNet34 speaker.onnx used until 1.6.3 is no longer fetched)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
@@ -14,10 +15,12 @@ SHERPA_SHA="02d0059b66a8fcd20d711962943b37b59b499536077e6c3a42bb64c3d750455f"
 MODELS_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models"
 DPDFNET_SHA="0b399f8a58dc4d70d8cd97541f5c39869406145193b957d00a03b66070944928"
 VOXLOCK_SHA="bcb947f9e8676d3e963f6048b0088505c84f0843bfdc88cb26dde3264d81570b"
-# Same pinned files as scripts/fetch-replay-models.sh (the replay report uses the bundled copies).
+# The replay report uses the bundled copies (scripts/fetch-replay-models.sh fetches only Parakeet
+# and a fallback speech detector).
 GATE_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download"
 VAD_SHA="9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
-SPK_SHA="6928c40c3b5c695352998c261cb6f2250c4e52a991e324c0f63c2e10fe7c31f8"
+# TitaNet-small: a fresh download matched the copy the 17 Dec offline tests used (1.7.0).
+TITANET_SHA="ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e"
 ASPL_COMMIT="47f688ed6bb637ab8b7f4b36864734b2b1f69b6b"  # libASPL v3.1.2; a tag can be moved, a commit can't
 
 TMP="$ROOT/.downloads"
@@ -63,6 +66,8 @@ fi
 
 # Voice gate models: speech detector and speaker fingerprint (small, shipped in the app).
 fetch "$GATE_URL/asr-models/silero_vad.onnx" App/Vendor/models/silero_vad.onnx "$VAD_SHA"
-fetch "$GATE_URL/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx" App/Vendor/models/speaker.onnx "$SPK_SHA"
+# A new file name on purpose (1.7.0): an old speaker.onnx (ResNet) can never be loaded as the new model.
+# "recongition" is upstream's spelling of the release tag.
+fetch "$GATE_URL/speaker-recongition-models/nemo_en_titanet_small.onnx" App/Vendor/models/speaker-titanet-small.onnx "$TITANET_SHA"
 
 echo "Dependencies ready."

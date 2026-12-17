@@ -50,6 +50,13 @@ check "! grep -qF 'Mic on to show levels' '$A' && ! grep -qF '\"Listening · ' '
 # (through ListeningNames, which looks a list up again while a reader has no name yet; review m5)
 check "grep -qF 'listeningNames.update(' '$V/AppController.swift' && grep -qF 'ListeningApps.status(' '$V/MicDemand.swift'" "the green status names come from ListeningApps"
 check "! grep -qF 'onlyMyVoiceInfoSample' '$R'" "the info popover render uses the real text, not a copy"
+# Speaking styles (Caleb, 17 Dec 2026, 1.7.0): the training window's What to record menu and the
+# Settings list come from the tested words; the panel's Only my voice row is unchanged (no style item).
+check "grep -qF 'SoloText.whatToRecord' '$A' && grep -qF 'SoloText.stylesRecorded(' '$A' && grep -qF 'VoiceStylesPart(' '$A'" \
+  "the training window's menu and the Settings styles list use SoloText"
+check "! sed -n '/private var onlyMyVoiceRow/,/private var onlyMyVoiceChoice/p' '$A' | grep -qE 'VoiceStyle|showStyleTraining|chooseWhatToRecord|[Ss]peaking style'" \
+  "the panel's Only my voice row has no speaking-style item"
+check "grep -qF 'VoiceStyleText.settingsLine' '$R'" "the style renders use the app's own wording"
 
 # 3. The renders themselves.
 if [[ $fail -eq 0 ]]; then
@@ -58,7 +65,9 @@ if [[ $fail -eq 0 ]]; then
   mkdir -p "$OUT"
   "$BIN" --render-ui "$OUT" --icon "$ROOT/docs/design/solo-icon-1C-draft.png" --version "$(tr -d '[:space:]' < "$ROOT/VERSION")"
   for n in panel-listening panel-problem panel-busy panel-off panel-idle panel-only-my-voice-off panel-untrained-off \
-           panel-long-name panel-unplugged panel-ready panel-two-apps settings settings-problem enrollment info-popover; do
+           panel-long-name panel-unplugged panel-ready panel-two-apps settings settings-problem enrollment info-popover \
+           enrollment-style-new enrollment-style-recording enrollment-style-checking enrollment-style-in-use \
+           enrollment-style-refused enrollment-style-untrained; do
     for m in light dark; do
       f="$OUT/$n-$m.png"
       check "[[ -s '$f' ]]" "missing render $f"

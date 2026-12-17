@@ -1,12 +1,15 @@
 #!/bin/zsh
-# Gate-level test of "other voices to reject" (1.5.0) on the real VoiceGate, the real speech
-# models (App/Vendor/models) and synthetic voices made with macOS `say` (no recordings of anyone).
+# Gate-level test of "other voices to reject" (1.5.0) and speaking styles (1.7.0) on the real
+# VoiceGate, the real speech models (App/Vendor/models: silero_vad.onnx and, since 1.7.0, the
+# TitaNet-small voice matcher speaker-titanet-small.onnx) and synthetic voices made with macOS
+# `say` (no recordings of anyone).
 # Builds with swiftc against the app's sherpa-onnx static libraries; writes only to a temp folder.
 #   scripts/fetch-deps.sh   # once, for App/Vendor
 #   Tests/voice_gate_test.sh [work-dir]
 # Needs the repo's git history (commit 7cba1ea). Takes about 2 to 3 minutes (each 1 s voice match runs the real embedder).
 set -euo pipefail
 ROOT="${0:A:h:h}"
+[[ -f "$ROOT/App/Vendor/models/speaker-titanet-small.onnx" ]] || { echo "FAIL: App/Vendor/models/speaker-titanet-small.onnx is missing (run scripts/fetch-deps.sh)"; exit 1; }
 W="${1:-$(mktemp -d -t voice_gate_test)}"
 mkdir -p "$W/mod"
 V="$ROOT/App/Sources/VoiceIsolator"
@@ -35,8 +38,8 @@ git -C "$ROOT" show 7cba1ea:App/Sources/VoiceIsolator/VoiceGate.swift \
 grep -q "firstMomentsWindowDB: Float = 9" "$W/VoiceGate142.swift" || { echo "FAIL: couldn't prepare the 1.4.2 gate"; exit 1; }
 LIBS=(sherpa-onnx-c-api sherpa-onnx-core sherpa-onnx-fst sherpa-onnx-fstfar sherpa-onnx-kaldifst-core kaldi-decoder-core kaldi-hmm-gmm-core kaldi-native-fbank-core kaldi-native-io-core kissfft-float ssentencepiece_core utf8proc onnxruntime)
 swiftc -O -parse-as-library -I "$W/mod" \
-  "$V/VoiceGate.swift" "$V/VoiceProfile.swift" "$V/SherpaModels.swift" "$V/Denoisers.swift" "$V/MicMeter.swift" \
-  "$V/GateRules.swift" "$V/OtherVoices.swift" "$W/VoiceGate142.swift" "$ROOT/Tests/voice_gate_test.swift" \
+  "$V/SpeakerModel.swift" "$V/VoiceGate.swift" "$V/VoiceProfile.swift" "$V/SherpaModels.swift" "$V/Denoisers.swift" "$V/MicMeter.swift" \
+  "$V/GateRules.swift" "$V/OtherVoices.swift" "$V/SoloText.swift" "$V/VoiceStyles.swift" "$W/VoiceGate142.swift" "$ROOT/Tests/voice_gate_test.swift" \
   -L "$ROOT/App/Vendor/sherpa-onnx/lib" ${LIBS/#/-l} -lc++ -framework AVFoundation \
   -o "$W/voice_gate_test"
 "$W/voice_gate_test" "$ROOT/App/Vendor/models" "$W"

@@ -178,12 +178,47 @@ closer to one of them than to you is kept out:
 - The panel's voice match line says "closer to Colleague 1" when a colleague's voice won.
 - **Delete** removes the recording and everything derived from it. The files live next to your
   own training in `~/Library/Application Support/VoiceIsolator/` (`other-voices.json`,
-  `other-voice-48k-*.f32`, `other-voice-profile-*.json`), readable only by you, and never leave
-  the Mac.
+  `other-voice-48k-*.f32`, and the voice profiles in `profiles-titanet-small/`), readable only
+  by you, and never leave the Mac.
 - Recordings already made (48 kHz mono WAV, on the same mic) can be imported **with the app
   quit** (it refuses while the app runs):
   `"Solo.app/Contents/MacOS/VoiceIsolator" --import-other-voice file.wav --mic-name "<mic>" --label "<name>"`
   (`--list-mics` lists the names).
+
+### Speaking styles (this fork 1.7.0+)
+
+The speaker gate recognises you by your voice training. When you mumble, chew, sound tired,
+drink or dictate in short bursts you sound different, and it used to cut some of those words.
+Record how you sound then, and it also recognises you that way:
+
+- **Retrain my voice…** (the panel's Only my voice menu, unchanged) opens the training window. Its
+  **What to record** menu starts on **My voice** (your training, as before), then **Dictating,
+  Mumbling, Chewing, Tired, Drinking, Dictation bursts**, each with a tick once recorded on this
+  mic. Each records 30 seconds with the same level meter and a one-line instruction. Recording a
+  style again replaces it. Styles need **My voice** on that mic first.
+- **Settings > Voice training** shows under each mic **Speaking styles · 4 of 6 recorded**, and
+  each style as **In use**, **Checking…**, or **Not used** with the reason ("doesn't sound like
+  your training", "too close to Colleague 2"), with **Delete** (and **Record…** on the mic in
+  use). Colleague names appear only there, never in the log.
+- A style is used only if it sounds like your training and doesn't let a trained colleague
+  through; on a clash the colleague is kept and the style left out. All six are on by default,
+  each subject to those checks. Your score is the best of your training and your styles; a style
+  counts only from a voice match of 0.42, and your training's own threshold still decides.
+- Each dictation's log line ends with how you were matched, for example "voice match median
+  0.48 over 212 windows (186 as you), matched as: training 64%, mumbling 21%, tired 15%".
+- Clips already recorded (48 kHz mono WAV, on the same mic) are imported **with Solo quit**
+  (it refuses while Solo runs or Raycast dictates), then Solo opens again:
+  `scripts/import-voice-styles.sh "<folder>" --mic-name "<mic>"` maps "1 normal.wav" to
+  Dictating, "2 mumble.wav" to Mumbling, … "6 dictation bursts.wav" to Dictation bursts. One clip:
+  `"Solo.app/Contents/MacOS/VoiceIsolator" --import-voice-style file.wav --style mumbling --mic-name "<mic>"`.
+- Files: `voice-styles.json` and `voice-style-48k-*.f32` beside your training, profiles in
+  `profiles-titanet-small/`, owner-only.
+
+**Voice matcher (1.7.0):** voices are matched with NVIDIA NeMo TitaNet-small (WeSpeaker ResNet34
+until 1.6.3), about a quarter of the CPU per match. On first launch Solo re-checks your training,
+then your colleagues, then your styles in the background (a few seconds each); meanwhile the
+panel says "Checking your voice training on this mic" and other voices aren't removed. The 1.6.x
+profiles are kept untouched, so installing 1.6.3 again still works.
 
 In this fork (1.3.0+) the virtual mic (Solo Microphone (Isolated)) only exists while the app is running: quit it (or if it crashes) and the mic disappears within a few seconds, so apps fall back to their next microphone instead of recording silence.
 

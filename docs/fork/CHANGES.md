@@ -4,6 +4,51 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream except where noted (heartbeat in 1.3.0, the mic name in the Solo rebrand); every other change below is in the app or the scripts.
 
+## 1.7.0 (17 Dec 2026): TitaNet-small voice matcher and speaking styles
+
+From the 17 Dec offline tests on his own clips (`docs/ideas.md`, "Voice match robustness"): the
+speaker gate let through only 70% of his speech when he mumbled, chewed, sounded tired or drank
+(normal 98%, mumbling 30%). Plan and rulings: `docs/superpowers/plans/2026-12-17-voice-match-1.7.0.md`.
+
+- **New voice matcher:** NVIDIA NeMo TitaNet-small (`speaker-titanet-small.onnx`, Apache-2.0)
+  replaces WeSpeaker ResNet34. About a quarter of the CPU per 1 s match; same colleague leak; no
+  timing constant moved, so latency is unchanged. Its own thresholds (`SpeakerModelSpec`): his
+  training's low tenth minus 0.10, between 0.35 and 0.40; first match with colleagues 0.22; veto
+  margin -0.05 and the 2-window lapse as before. A model or profile of the wrong size is refused
+  loudly (never a silent "not you"); the missing-model line is logged once per run.
+- **Profiles per model, rollback kept clean:** profiles now live in `profiles-titanet-small/`.
+  1.7.0 never reads, writes or deletes the 1.6.x top-level profiles (only a deleted colleague's
+  orphaned one, as before), so installing 1.6.3 again finds its own files. On first launch his
+  training is re-checked first, then the colleagues, then the styles, in the background, behind
+  the existing "Checking your voice training on this mic" warning; the log says
+  "voice training check on <mic> (… ms): … (TitaNet-small; the 1.6.x profile is kept for rollback)".
+- **Speaking styles** (Caleb, 17 Dec 2026): the training window ("Retrain my voice…"; the panel
+  row is unchanged) gets a **What to record** menu: My voice (as before), then Dictating,
+  Mumbling, Chewing, Tired, Drinking, Dictation bursts, ticked once recorded; 30 s each, same
+  meter, re-recording replaces. Settings > Voice training lists each mic's styles ("4 of 6
+  recorded"; In use / Checking… / Not used with a plain reason) with Delete. His score per window
+  is the best of his training and his styles in use; a style counts only from 0.42 (ruling R13:
+  without that bar styles let untrained voices through 4.6-12.9% of the time), and his training's
+  threshold decides. A style is used only if it is at least 0.45 like his training and neither
+  credits a colleague nor is muted by one (2% each); on a clash the style is dropped and the
+  colleague kept. Colleagues are vetted against his training alone, so styles never change which
+  colleagues are used. All six on by default.
+- **Storage:** `voice-styles.json` and `voice-style-48k-<mic hash>-<kind>.f32` (owner-only, never
+  starting `other-voice-`, so 1.6.3's clean-up sweep can't remove them; tested against 1.6.3's own
+  code from git), profiles in the model folder.
+- **Import:** `--import-voice-style <wav> --style <kind> (--mic-name|--mic-uid)` and
+  `scripts/import-voice-styles.sh "<folder>" --mic-name "<mic>"` (the recorder's six clip names;
+  refuses while Solo runs or Raycast dictates; opens Solo again).
+- **Session-ended line:** ", voice match median 0.48 over 212 windows (186 as you), matched as:
+  training 64%, mumbling 21%, tired 15%" when the speaker gate ran (style kinds only, never a
+  label). The replay report uses TitaNet, includes his styles in the speaker gates and the
+  who-is-speaking labels, and says "Reinstall the app" when the bundled matcher is missing.
+- Tests: `Tests/voice_styles_test.sh` (store, rollback probe, import arguments, summary, reasons),
+  `Tests/voice_style_import_test.sh` (the CLI on synthetic voices, the script with a stub app),
+  `Tests/speaker_model_test.sh`, `Tests/voice_gate_test.sh` (incl. a gate replaced mid-session and
+  a wrong-size model refused), `Tests/other_voices_test.swift`, `Tests/solo_text_test.swift`,
+  `Tests/solo_render_test.sh` (six new training-window renders).
+
 ## 1.6.3 (17 Dec 2026): slow Raycast no longer switches the F18 tail-saver off
 
 From Caleb's logs of 16-17 Dec: Raycast's transcription became slow, and its dictation indicator

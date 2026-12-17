@@ -99,4 +99,74 @@ enum SoloText {
         guard right.hasPrefix("gate ") else { return (line, nil) }
         return (String(line[..<r.lowerBound]), right)
     }
+
+    // MARK: Speaking styles (1.7.0, Caleb 17 Dec 2026)
+
+    /// The training window's menu: his main training, then the six styles.
+    static let whatToRecord = "What to record"
+    static let myVoice = "My voice"
+
+    /// A menu item as VoiceOver reads it: the tick beside a recorded style is the visible sign,
+    /// this says it in words.
+    static func whatToRecordItem(title: String, recorded: Bool) -> String {
+        recorded ? "\(title), recorded" : title
+    }
+
+    /// Settings' line under each mic: "4 of 6 recorded".
+    static func stylesRecorded(_ count: Int) -> String {
+        "\(count) of \(VoiceStyleKind.allCases.count) recorded"
+    }
+
+    /// A style needs his own training on the mic first (the window and its message say this).
+    static let recordMyVoiceFirst = "Record your own voice (\(myVoice)) on this mic first: styles are checked against it."
+
+    /// Settings, when the chosen way of keeping others out doesn't use his styles.
+    static func stylesNotUsedByMode(_ modeTitle: String) -> String {
+        "Only the voice-match ways use these. You're on \(modeTitle), so they aren't used right now."
+    }
+
+    /// Settings and the window when the styles' list can't be read.
+    static let stylesListUnreadable = "The list of speaking styles on this Mac can't be read, so none are used and nothing can be recorded "
+        + "or deleted here. Quit the app and remove voice-styles.json and voice-style-* from the app's folder to start again."
+
+    static let stylesInfo = "Solo also recognises you when you mumble, chew, sound tired, drink or dictate in short bursts, "
+        + "once you've recorded 30 seconds of each on this mic (Retrain my voice…, then What to record). "
+        + "A style is used only if it sounds like your training and doesn't let a colleague through. "
+        + "Recordings stay on this Mac; delete any of them here."
+}
+
+/// His speaking styles (1.7.0, Caleb 17 Dec 2026): ways he sounds that his main training doesn't
+/// cover. 30 s of each per mic; the speaker gate scores him as the best of his training and these.
+/// The raw value is the style's id everywhere (files, the gate, the log), never a name.
+enum VoiceStyleKind: String, CaseIterable, Codable, Identifiable {
+    case dictating, mumbling, chewing, tired, drinking, bursts
+
+    var id: String { rawValue }
+
+    /// The name he sees.
+    var title: String {
+        switch self {
+        case .dictating: return "Dictating"
+        case .mumbling: return "Mumbling"
+        case .chewing: return "Chewing"
+        case .tired: return "Tired"
+        case .drinking: return "Drinking"
+        case .bursts: return "Dictation bursts"
+        }
+    }
+
+    /// The name in the session-ended log line.
+    var summaryName: String { title.lowercased() }
+
+    /// The training window's one-line instruction.
+    var instruction: String {
+        switch self {
+        case .dictating: return "Dictate as you normally do, in your usual voice."
+        case .mumbling: return "Mumble: low, lazy, half-swallowed words."
+        case .chewing: return "Dictate as usual while chewing (gum or food)."
+        case .tired: return "Talk as you do when you're tired: slow, flat, low energy."
+        case .drinking: return "Talk between sips of a drink, and straight after swallowing."
+        case .bursts: return "Short dictation bursts with pauses: a few words, stop, a few more."
+        }
+    }
 }

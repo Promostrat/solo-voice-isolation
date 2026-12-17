@@ -126,6 +126,18 @@ final class AppController: ObservableObject {
     static let importWaitSeconds: TimeInterval = 30
     /// A colleague's recording is being checked before it is saved (training window).
     @Published private(set) var isCheckingOtherVoice = false
+    /// His speaking styles (1.7.0), every mic's, in the kinds' order per mic; Settings and the
+    /// training window show the mic in use. Loaded with the other voices (same folder, same import lock).
+    @Published private(set) var voiceStyles: [VoiceStyleInfo] = []
+    /// Each style's own check (its voice profile), keyed by its id (mic hash and kind), in memory only.
+    @Published private(set) var voiceStyleChecks: [String: VoiceCheck] = [:]
+    private let voiceStyleStore = VoiceStyleStore(directory: Diag.directory)
+    /// The styles' list exists but can't be read: none are used or changed (Settings says so).
+    @Published private(set) var voiceStyleIndexUnreadable = false
+    /// A style just recorded is being checked before it is saved (training window).
+    @Published private(set) var isCheckingStyle = false
+    /// This session's wins per style (the session-ended line), following the gate's style slots.
+    private var styleTally: StyleWinTally?
     /// Held (shared) while the app runs, so the command-line import refuses (review M1).
     private var appLockFD: Int32?
     /// The other voices trained on the mic in use.
@@ -437,9 +449,12 @@ final class AppController: ObservableObject {
         do {
             stopAudio(reason: "restarting")
             modelIdleWork?.cancel()
+            let gateVoices = gateVoiceRefs()
             try pipeline.start(input: input, output: virtualMic, models: models,
                                options: currentOptions, voiceSample: voiceSample,
-                               otherVoices: usableOtherVoiceRefs(), collectsDictation: demand.collectsDictation)
+                               otherVoices: gateVoices.others, ownerStyles: gateVoices.styles,
+                               collectsDictation: demand.collectsDictation)
+            styleTally = StyleWinTally(slots: gateVoices.styles.compactMap { VoiceStyleKind(rawValue: $0.id) })
             sessionHadListener = demand.appListening
             sessionPrewarmed = demand.prewarm && !demand.appListening && !demand.previewOpen && !demand.enrollmentWindowOpen
             lastLoggedUsers = .none // log the listener count afresh at each session start
@@ -468,8 +483,9 @@ final class AppController: ObservableObject {
             let kind = sessionHadListener ? ""
                 : sessionPrewarmed ? ", F18 warm-up only: no app listened, audio not kept for the replay report"
                 : ", preview only: no app listened, audio not kept for the replay report"
-            Diag.note("session ended (\(reason)\(kind)): \(String(format: "%.1f", seconds)) s on \(activeInputName), first audio after \(s.firstAudioMs.map { "\($0) ms" } ?? "never"), load avg \(avg)% worst \(Int(s.maxChunkLoad * 100))%, slow chunks \(s.slowChunks), dropouts \(pipeline.underruns), \(UnfilteredNotes.summary(frames: pipeline.unfilteredFrames))\(UnfilteredNotes.extras(startupFrames: s.startupUnfilteredFrames, switchFrames: s.switchUnfilteredFrames, skips: s.backlogSkips)), overflows \(pipeline.overflows), only my voice \(mode)\(gate)\(Self.otherVoiceSummary(s)), mic peak \(peak), clipped \(clip)")
+            Diag.note("session ended (\(reason)\(kind)): \(String(format: "%.1f", seconds)) s on \(activeInputName), first audio after \(s.firstAudioMs.map { "\($0) ms" } ?? "never"), load avg \(avg)% worst \(Int(s.maxChunkLoad * 100))%, slow chunks \(s.slowChunks), dropouts \(pipeline.underruns), \(UnfilteredNotes.summary(frames: pipeline.unfilteredFrames))\(UnfilteredNotes.extras(startupFrames: s.startupUnfilteredFrames, switchFrames: s.switchUnfilteredFrames, skips: s.backlogSkips)), overflows \(pipeline.overflows), only my voice \(mode)\(gate)\(Self.otherVoiceSummary(s))\(VoiceMatchSummary.line(histogram: s.matchHistogram, wins: styleTally?.totals(cumulative: s.styleWins) ?? MatchWins())), mic peak \(peak), clipped \(clip)")
         }
+        styleTally = nil
         sessionMaxPeak = 0
         sessionClipTicks = 0
         sessionHadListener = false
@@ -796,6 +812,17 @@ final class AppController: ObservableObject {
             enrollMessage = "Audio isn't running yet. Check the status in the menu."
             return
         }
+        if case .style = enrollTarget {
+            guard !isCheckingStyle else { return }
+            guard otherVoicesChangeable, !voiceStyleIndexUnreadable else {
+                enrollMessage = voiceStylesProblem
+                return
+            }
+            guard hasVoiceSample else {
+                enrollMessage = SoloText.recordMyVoiceFirst
+                return
+            }
+        }
         if case .otherVoice = enrollTarget {
             guard !isCheckingOtherVoice else { return }
             guard otherVoicesChangeable else {
@@ -835,11 +862,15 @@ final class AppController: ObservableObject {
             finishOtherVoiceTraining(samples, mic: mic)
             return
         }
+        if case let .style(kind) = recordingTarget {
+            finishStyleTraining(samples, mic: mic, kind: kind)
+            return
+        }
         let rms = sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(max(1, samples.count)))
         let peak = samples.reduce(0) { max($0, abs($1)) }
         Diag.note(String(format: "voice training on %@: level %.1f dBFS, peak %.1f dBFS", mic.name,
                          20 * log10(max(rms, 1e-9)), 20 * log10(max(peak, 1e-9))))
-        guard rms > 0.005 else {
+        guard rms > Self.ownerMinRMS else {
             enrollMessage = "That was too quiet. Move closer to the mic and try again."
             Diag.note("voice training rejected: too quiet")
             return
@@ -885,6 +916,10 @@ final class AppController: ObservableObject {
             }
         }
     }
+
+    /// His own recordings (his training and his speaking styles) need more sound than this (RMS,
+    /// about -46 dBFS); the import uses the same line.
+    nonisolated static let ownerMinRMS: Float = 0.005
 
     // MARK: - Voice training checks
 
@@ -933,7 +968,11 @@ final class AppController: ObservableObject {
                 switch result {
                 case let .success(p):
                     check = .ready(p)
-                    Diag.note("voice training check on \(micName) (\(ms) ms): \(p.logLine)")
+                    // 1.7.0's first check of a training trained under 1.6.x: its old profile stays
+                    // beside it at the top level, untouched, for a rollback.
+                    let legacy = Diag.directory.appendingPathComponent("\(VoiceProfileStore.Kind.owner.rawValue)\(key).json")
+                    Diag.note("voice training check on \(micName) (\(ms) ms): \(p.logLine)"
+                              + VoiceMatchLog.ownerCheckSuffix(legacyProfileKept: FileManager.default.fileExists(atPath: legacy.path)))
                 case let .failure(f):
                     check = .failed(f.message)
                     Diag.note("voice training check on \(micName) FAILED (\(ms) ms): \(f.message)")
@@ -948,7 +987,9 @@ final class AppController: ObservableObject {
     private func setVoiceCheck(_ uid: String, key: String?, _ check: VoiceCheck) {
         voiceChecks[uid] = voiceSamples[uid] != nil && (key == nil || trainingKeys[uid] == key) ? check : nil
         // His profile is what other voices are checked against: re-check which the gate may use.
-        pushOtherVoices()
+        // His styles are checked only after his own training (first launch: his training first,
+        // then colleagues, whose checks were queued at launch, then styles).
+        after(.trainingChecked)
     }
 
     /// Deletes the training for the mic in use (other mics keep theirs).
@@ -1141,6 +1182,7 @@ final class AppController: ObservableObject {
         otherVoices = otherVoiceStore.everything()
         if !otherVoices.isEmpty { Diag.note("other voices to reject: \(otherVoices.count) stored") }
         checkOtherVoices()
+        loadVoiceStyles()
     }
 
     /// Checks every stored other voice not checked in this run (cached profiles load at once).
@@ -1256,19 +1298,48 @@ final class AppController: ObservableObject {
                              owner: ownerVoice(micKey: v.micKey))
     }
 
-    /// The other voices the gate may use on the mic in use (`GateRules.usableOtherVoices`).
-    /// Empty until his own profile on that mic is known.
-    private func usableOtherVoiceRefs() -> [OtherVoiceRef] {
-        guard otherVoicesChangeable, case let .ready(owner)? = voiceChecks[activeInputUID] else { return [] }
-        let candidates = activeOtherVoices.compactMap { v -> GateRules.OtherVoiceCandidate? in
-            guard case let .ready(p)? = otherVoiceChecks[v.id] else { return nil }
-            return GateRules.OtherVoiceCandidate(id: v.id, embedding: p.embedding, poorQuality: p.quality == .poor)
-        }
-        return GateRules.usableOtherVoices(candidates, owner: Self.ownerVoice(owner))
+    /// What the gate may use on the mic in use besides his training (`GateRules.gateVoices`): the
+    /// colleagues `use(of:owner:)` passes (never depending on his styles) and his styles that pass
+    /// their guards against those colleagues, in the kinds' order. None until his own profile on
+    /// that mic is known, or while an import holds the folder.
+    private func gateVoiceRefs() -> (others: [OtherVoiceRef], styles: [OwnerStyleRef]) {
+        GateVoices.refs(activeMicKey: OtherVoiceStore.micKey(activeInputUID), ownerCheck: voiceChecks[activeInputUID],
+                        styles: voiceStyles, styleChecks: voiceStyleChecks, colleagues: otherVoices,
+                        colleagueChecks: otherVoiceChecks, changeable: otherVoicesChangeable)
     }
 
+    /// Carries out what `GateVoices.steps(after:)` says follows an event (tested there; the call
+    /// sites are guarded by Tests/gate_voices_test.sh).
+    private func after(_ event: GateVoices.Event) {
+        let steps = GateVoices.steps(after: event)
+        if steps.contains(.push) { pushOtherVoices() }
+        if steps.contains(.checkStyles) { checkVoiceStyles() }
+    }
+
+    /// Pushes the colleagues and his styles to the gate, on every change to his profile, the
+    /// colleagues or the styles (swapped in place in a running gate).
     private func pushOtherVoices() {
-        pipeline.processor?.update(otherVoices: usableOtherVoiceRefs())
+        let v = gateVoiceRefs()
+        pipeline.processor?.update(otherVoices: v.others)
+        pipeline.processor?.update(ownerStyles: v.styles)
+        // Wins so far go to the slots they were won in (the session-ended line).
+        let kinds = v.styles.compactMap { VoiceStyleKind(rawValue: $0.id) }
+        if let processor = pipeline.processor, styleTally != nil, styleTally?.slots != kinds {
+            styleTally?.reslot(kinds, cumulative: processor.currentStats().styleWins)
+        }
+    }
+
+    nonisolated static func colleagueCandidate(id: String, _ p: VoiceProfile) -> GateRules.OtherVoiceCandidate {
+        GateVoices.colleagueCandidate(id: id, p)
+    }
+
+    nonisolated static func styleCandidate(_ kind: VoiceStyleKind, _ p: VoiceProfile) -> GateRules.StyleCandidate {
+        GateVoices.styleCandidate(kind, p)
+    }
+
+    nonisolated static func styleUse(_ kind: VoiceStyleKind, style p: VoiceProfile, owner: VoiceProfile,
+                                     colleagues: [GateRules.OtherVoiceCandidate]) -> GateRules.StyleUse {
+        GateVoices.styleUse(kind, style: p, owner: owner, colleagues: colleagues)
     }
 
     /// The readout's label for an other voice: short, so the line stays compact.
@@ -1277,17 +1348,26 @@ final class AppController: ObservableObject {
         return label.count > 12 ? String(label.prefix(11)) + "…" : label
     }
 
-    /// For the replay report (any thread): the other voices for one mic as the live gate would
-    /// use them, from cached profiles only, and how many are trained there.
-    nonisolated static func otherVoiceRefs(store: OtherVoiceStore, micUID: String, ownerSample: [Float]?)
-        -> (refs: [OtherVoiceRef], trained: Int) {
+    /// For the replay report (any thread): the other voices and his styles for one mic as the live
+    /// gate would use them, from cached profiles only, and how many of each are stored there.
+    nonisolated static func replayVoiceRefs(store: OtherVoiceStore, styleStore: VoiceStyleStore, micUID: String,
+                                            ownerSample: [Float]?)
+        -> (others: [OtherVoiceRef], trained: Int, styles: [OwnerStyleRef], stylesRecorded: Int) {
         let list = store.all(micUID: micUID)
-        guard let ownerSample, case let .success(owner)? = VoiceProfileStore.known(for: ownerSample) else { return ([], list.count) }
-        let candidates = list.compactMap { v -> GateRules.OtherVoiceCandidate? in
-            guard let sample = store.load(v), case let .success(p)? = VoiceProfileStore.known(for: sample, kind: .other) else { return nil }
-            return GateRules.OtherVoiceCandidate(id: v.id, embedding: p.embedding, poorQuality: p.quality == .poor)
+        let styleList = styleStore.all(micUID: micUID)
+        guard let ownerSample, case let .success(owner)? = VoiceProfileStore.known(for: ownerSample) else {
+            return ([], list.count, [], styleList.count)
         }
-        return (GateRules.usableOtherVoices(candidates, owner: ownerVoice(owner)), list.count)
+        let colleagues = list.compactMap { v -> GateRules.OtherVoiceCandidate? in
+            guard let sample = store.load(v), case let .success(p)? = VoiceProfileStore.known(for: sample, kind: .other) else { return nil }
+            return colleagueCandidate(id: v.id, p)
+        }
+        let styles = styleList.compactMap { s -> GateRules.StyleCandidate? in
+            guard let sample = styleStore.load(s), case let .success(p)? = VoiceProfileStore.known(for: sample, kind: .style) else { return nil }
+            return styleCandidate(s.kind, p)
+        }
+        let v = GateRules.gateVoices(owner: ownerVoice(owner), threshold: owner.threshold, colleagues: colleagues, styles: styles)
+        return (v.others, list.count, v.styles, styleList.count)
     }
 
     /// ", other voices 2: vetoed 3 voice match windows (check 4.0 µs per window)", only when
@@ -1310,6 +1390,254 @@ final class AppController: ObservableObject {
             counts[name, default: 0] += 1
         }
         return counts.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: ", ")
+    }
+
+    // MARK: - Speaking styles (1.7.0)
+
+    /// His styles recorded on the mic in use, in the kinds' order.
+    var activeVoiceStyles: [VoiceStyleInfo] {
+        let key = OtherVoiceStore.micKey(activeInputUID)
+        return voiceStyles.filter { $0.micKey == key }
+    }
+
+    /// Why styles can't be used or changed right now (Settings and the training window), or nil.
+    var voiceStylesProblem: String? {
+        if otherVoicesWaitingForImport || otherVoicesBlockedByImport {
+            return "An import held the app's folder when it started, so speaking styles aren't used yet. "
+                + "Quit and reopen the app once the import has finished."
+        }
+        if voiceStyleIndexUnreadable {
+            return SoloText.stylesListUnreadable
+        }
+        return nil
+    }
+
+    /// The training window's "What to record" menu: his own voice (nil) or a style.
+    func chooseWhatToRecord(_ kind: VoiceStyleKind?) {
+        guard !isRecording, !isCheckingStyle else { return }
+        let target = kind.map { EnrollTarget.style($0) } ?? .owner
+        if target != enrollTarget { enrollMessage = nil }
+        enrollTarget = target
+    }
+
+    /// The list, its health, every style whose mic has a checked training checked in turn.
+    private func loadVoiceStyles() {
+        if !voiceStyleStore.indexReadable {
+            voiceStyleIndexUnreadable = true
+            Diag.error("speaking styles: the list can't be read; none are used or changed until it can")
+        }
+        voiceStyles = voiceStyleStore.everything()
+        if !voiceStyles.isEmpty { Diag.note("speaking styles: \(voiceStyles.count) stored") }
+        after(.stylesLoaded)
+    }
+
+    /// The mic (UID) a style or colleague hash belongs to, among his trained mics.
+    private func micUID(forKey key: String) -> String? {
+        voiceSamples.keys.first { OtherVoiceStore.micKey($0) == key }
+    }
+
+    /// Checks (builds or loads the profile of) every stored style not checked in this run, but only
+    /// once his own training on that mic is checked: on first launch his training goes first, then
+    /// the colleagues (queued at launch), then the styles.
+    private func checkVoiceStyles() {
+        let ready = Set(voiceChecks.compactMap { uid, check -> String? in
+            if case .ready = check { return OtherVoiceStore.micKey(uid) } else { return nil }
+        })
+        for s in GateVoices.stylesToCheck(voiceStyles, styleChecks: voiceStyleChecks, readyMicKeys: ready) {
+            voiceStyleChecks[s.id] = .checking
+            let store = voiceStyleStore
+            voiceCheckQueue.async { [weak self] in
+                let sample = store.load(s)
+                Task { @MainActor in
+                    guard let self, self.voiceStyles.contains(where: { $0.id == s.id && $0.sampleKey == s.sampleKey }) else { return }
+                    guard let sample else {
+                        Diag.note("speaking style \(s.kind.rawValue) check FAILED: the recording couldn't be read")
+                        self.voiceStyleChecks[s.id] = .failed("the recording couldn't be read. Delete it and record it again.")
+                        return
+                    }
+                    self.checkVoiceStyle(s, sample: sample)
+                }
+            }
+        }
+    }
+
+    private func checkVoiceStyle(_ s: VoiceStyleInfo, sample: [Float]) {
+        voiceStyleChecks[s.id] = .checking
+        let started = Date()
+        VoiceProfileStore.ensure(sample: sample, speakerModel: models?.speaker, vadModel: models?.vad, kind: .style) { [weak self] result in
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            Task { @MainActor in
+                guard let self else { return }
+                guard self.voiceStyles.contains(where: { $0.id == s.id && $0.sampleKey == s.sampleKey }) else {
+                    VoiceProfileStore.forget(sample, kind: .style) // deleted or replaced while checking
+                    return
+                }
+                switch result {
+                case let .success(p):
+                    self.voiceStyleChecks[s.id] = .ready(p)
+                    self.logStyle(s, verb: "checked", ms: ms, profile: p)
+                case let .failure(f):
+                    self.voiceStyleChecks[s.id] = .failed(f.message)
+                    Diag.note("speaking style \(s.kind.rawValue) on \(self.micName(forKey: s.micKey)) checked FAILED (\(ms) ms): \(f.message)")
+                }
+                self.after(.styleChecked)
+            }
+        }
+    }
+
+    /// Checks a style just recorded in the window and stores it only if the check passes; a
+    /// failed one leaves the earlier recording of that style (if any) as it was.
+    private func finishStyleTraining(_ samples: [Float], mic: AudioDevice, kind: VoiceStyleKind) {
+        let rms = sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(max(1, samples.count)))
+        let peak = samples.reduce(0) { max($0, abs($1)) }
+        Diag.note(String(format: "speaking style %@ recorded on %@: level %.1f dBFS, peak %.1f dBFS", kind.rawValue, mic.name,
+                         20 * log10(max(rms, 1e-9)), 20 * log10(max(peak, 1e-9))))
+        guard rms > Self.ownerMinRMS else {
+            enrollMessage = "That was too quiet, so nothing was saved. Move closer to the mic and try again."
+            Diag.note("speaking style \(kind.rawValue) rejected: too quiet")
+            return
+        }
+        enrollMessage = "Checking the recording (a few seconds)..."
+        isCheckingStyle = true
+        let started = Date()
+        VoiceProfileStore.allow(samples, kind: .style)
+        VoiceProfileStore.ensure(sample: samples, speakerModel: models?.speaker, vadModel: models?.vad, kind: .style) { [weak self] result in
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            Task { @MainActor in
+                guard let self else { return }
+                self.isCheckingStyle = false
+                switch result {
+                case let .failure(f):
+                    VoiceProfileStore.forget(samples, kind: .style)
+                    let kept = self.voiceStyles.contains { $0.micKey == OtherVoiceStore.micKey(mic.uid) && $0.kind == kind }
+                    self.enrollMessage = "Nothing was saved: \(f.message)" + (kept ? " Your earlier recording of this style is kept." : "")
+                    Diag.note("speaking style \(kind.rawValue) not saved (\(ms) ms): \(f.message)")
+                case let .success(p):
+                    let saved: VoiceStyleStore.Saved
+                    do {
+                        saved = try self.voiceStyleStore.save(samples, micUID: mic.uid, kind: kind)
+                    } catch {
+                        VoiceProfileStore.forget(samples, kind: .style)
+                        self.enrollMessage = Self.styleSaveFailureText(error)
+                        Diag.error("speaking style \(kind.rawValue) save failed")
+                        self.voiceStyleIndexUnreadable = !self.voiceStyleStore.indexReadable
+                        return
+                    }
+                    if let old = saved.replaced, old.sampleKey != saved.saved.sampleKey {
+                        VoiceProfileStore.forget(key: old.sampleKey, kind: .style)
+                    }
+                    self.voiceStyles = self.voiceStyleStore.everything()
+                    self.voiceStyleChecks[saved.saved.id] = .ready(p)
+                    self.logStyle(saved.saved, verb: saved.replaced == nil ? "recorded" : "recorded again", ms: ms, profile: p)
+                    self.enrollMessage = Self.styleSavedMessage(self.styleState(saved.saved.id, kind: kind, micUID: mic.uid),
+                                                                kind: kind, micName: mic.name,
+                                                                colleagueLabel: { id in self.otherVoices.first { $0.id == id }?.label })
+                    self.after(.styleChanged)
+                }
+            }
+        }
+    }
+
+    nonisolated static func styleSaveFailureText(_ error: Error) -> String {
+        switch error as? VoiceStyleStore.Failure {
+        case .indexUnreadable?: return "Couldn't save: the list of speaking styles on this Mac can't be read, so nothing was changed."
+        default: return "Couldn't save the recording, so nothing was changed. Try again."
+        }
+    }
+
+    /// What happened to a style just saved, in plain words (the window and the import say this).
+    nonisolated static func styleSavedMessage(_ state: VoiceStyleState, kind: VoiceStyleKind, micName: String,
+                                              colleagueLabel: (String) -> String?) -> String {
+        switch state {
+        case .inUse:
+            return "Done. \(kind.title) is now used on \(micName)."
+        case .waitingForTraining, .checking, .notRecorded:
+            return "Saved \(kind.title). It will be used once your own voice is trained and checked on \(micName)."
+        case .refused, .failed:
+            return "Saved \(kind.title). " + VoiceStyleText.settingsLine(state, colleagueLabel: colleagueLabel) + "."
+        }
+    }
+
+    /// One style's state on a mic (Settings, the window, the log).
+    func styleState(_ id: String, kind: VoiceStyleKind, micUID: String) -> VoiceStyleState {
+        let recorded = voiceStyles.contains { $0.id == id }
+        let check: StyleCheckState?
+        var profile: VoiceProfile?
+        switch voiceStyleChecks[id] {
+        case .checking?: check = .checking
+        case let .ready(p)?: check = .ready; profile = p
+        case let .failed(r)?: check = .failed(r)
+        case nil: check = nil
+        }
+        var owner: VoiceProfile?
+        if case let .ready(o)? = voiceChecks[micUID] { owner = o }
+        var use: GateRules.StyleUse?
+        if let profile, let owner {
+            let key = OtherVoiceStore.micKey(micUID)
+            let colleagues = otherVoices.filter { $0.micKey == key }.compactMap { v -> GateRules.OtherVoiceCandidate? in
+                guard case let .ready(p)? = otherVoiceChecks[v.id] else { return nil }
+                return Self.colleagueCandidate(id: v.id, p)
+            }
+            use = Self.styleUse(kind, style: profile, owner: owner, colleagues: colleagues)
+        }
+        return VoiceStyleText.state(recorded: recorded, check: check, ownerReady: owner != nil, use: use)
+    }
+
+    /// Settings and the window: every kind on one mic, recorded or not, with its state in words.
+    func voiceStyleRows(micUID: String) -> [VoiceStyleRow] {
+        let key = OtherVoiceStore.micKey(micUID)
+        return VoiceStyleKind.allCases.map { kind in
+            let id = VoiceStyleInfo.id(micKey: key, kind: kind)
+            let state = styleState(id, kind: kind, micUID: micUID)
+            return VoiceStyleRow(kind: kind, state: state,
+                                 line: VoiceStyleText.settingsLine(state, colleagueLabel: { id in
+                                     self.otherVoices.first { $0.id == id }?.label
+                                 }))
+        }
+    }
+
+    func deleteVoiceStyle(_ kind: VoiceStyleKind, micUID: String) {
+        guard otherVoicesChangeable, !isRecording else { return }
+        guard let removed = voiceStyleStore.delete(micUID: micUID, kind: kind) else {
+            Diag.error("speaking style \(kind.rawValue) couldn't be deleted (the list can't be changed)")
+            voiceStyleIndexUnreadable = !voiceStyleStore.indexReadable
+            return
+        }
+        VoiceProfileStore.forget(key: removed.sampleKey, kind: .style)
+        voiceStyles = voiceStyleStore.everything()
+        voiceStyleChecks[removed.id] = nil
+        Diag.note("speaking style \(kind.rawValue) deleted on \(micName(forKey: removed.micKey))")
+        after(.styleChanged)
+    }
+
+    private func micName(forKey key: String) -> String {
+        micUID(forKey: key).flatMap { voiceSamples[$0]?.micName }
+            ?? (OtherVoiceStore.micKey(activeInputUID) == key ? activeInputName : "a mic without your training")
+    }
+
+    /// The log: kind, quality, likeness to his training and what the guards decided; a colleague
+    /// by number on that mic, never the label.
+    private func logStyle(_ s: VoiceStyleInfo, verb: String, ms: Int, profile p: VoiceProfile) {
+        let uid = micUID(forKey: s.micKey)
+        var like = ""
+        if let uid, case let .ready(owner)? = voiceChecks[uid] {
+            like = String(format: ", likeness to your training %.2f", GateRules.likeness(p.embedding, owner.embedding))
+        }
+        let state = uid.map { styleState(s.id, kind: s.kind, micUID: $0) } ?? .waitingForTraining
+        let number: (String) -> Int? = { id in self.otherVoices.first { $0.id == id }.map { self.otherVoiceNumber($0) } }
+        Diag.note(String(format: "speaking style %@ %@ on %@ (%d ms): quality %@ (median %.2f, low tenth %.2f, %.1f s of speech)%@; %@",
+                         s.kind.rawValue, verb, micName(forKey: s.micKey), ms, p.quality.rawValue, p.matchMedian, p.matchLow,
+                         p.speechSeconds, like, VoiceStyleText.logLine(state, colleagueNumber: number)))
+    }
+
+    /// "Wireless microphone: 4 of 6" per mic name (kinds only).
+    private func voiceStyleCountsByMic() -> String {
+        if otherVoicesWaitingForImport || otherVoicesBlockedByImport { return "not loaded (an import held the folder)" }
+        guard !voiceStyles.isEmpty else { return voiceStyleIndexUnreadable ? "list unreadable" : "none" }
+        var counts: [String: Int] = [:]
+        for s in voiceStyles { counts[micName(forKey: s.micKey), default: 0] += 1 }
+        return counts.sorted { $0.key < $1.key }
+            .map { "\($0.key): \($0.value) of \(VoiceStyleKind.allCases.count)" }.joined(separator: ", ")
     }
 
     // MARK: - Replay report: running it
@@ -1367,6 +1695,7 @@ final class AppController: ObservableObject {
         }
         let store = rawStore
         let otherStore = otherVoiceStore
+        let styleStore = voiceStyleStore
         store.queue.async {
             guard let stored = store.load() else {
                 finish(.failed("The collected audio couldn't be read. It has been cleared; dictate for 2 more minutes and try again."), [], nil)
@@ -1375,11 +1704,12 @@ final class AppController: ObservableObject {
             let voice = VoiceSampleStore.load(micUID: stored.info.micUID)
             // Other voices for that mic, as the live gate would use them: cached profiles only,
             // checked against his (none without his profile).
-            let others = Self.otherVoiceRefs(store: otherStore, micUID: stored.info.micUID, ownerSample: voice)
+            let others = Self.replayVoiceRefs(store: otherStore, styleStore: styleStore, micUID: stored.info.micUID, ownerSample: voice)
             DispatchQueue.global(qos: .utility).async {
                 let input = ReplayInput(raw48k: stored.samples.map(RawCaptureStore.float),
                                         micName: stored.info.micName, voiceSample48k: voice,
-                                        otherVoices: others.refs, otherVoicesTrained: others.trained,
+                                        otherVoices: others.others, otherVoicesTrained: others.trained,
+                                        ownerStyles: others.styles, ownerStylesRecorded: others.stylesRecorded,
                                         current: settings, models: models)
                 let markdown = ReplayEngine.run(input, progress: relay.send, isCancelled: { cancel.isSet })
                 finish(markdown.map { .finished($0) } ?? .cancelled, stored.samples, stored.info)
@@ -1495,6 +1825,7 @@ final class AppController: ObservableObject {
             "- Voice trained on:",
         ] + (trained.isEmpty ? ["  - none"] : trained) + [
             "- Other voices to reject: \(otherVoiceCountsByMic())",
+            "- Speaking styles: \(voiceStyleCountsByMic())",
         ] + [
             "",
             "## Status now",
@@ -1733,6 +2064,8 @@ final class MenuBarIconModel: ObservableObject {
 enum EnrollTarget: Equatable {
     case owner
     case otherVoice
+    /// One of his speaking styles (1.7.0), chosen in the window's "What to record" menu.
+    case style(VoiceStyleKind)
 }
 
 struct VoiceSampleInfo: Codable, Equatable {

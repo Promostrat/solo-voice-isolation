@@ -48,7 +48,9 @@ Triage at the next milestone. Not in the build queue unless Caleb says "now".
   **Render review rulings** (Caleb, 15 Dec 2026): menu bar icon = the wave in a circle; "Only my voice" stays ONE
   row (no switch, no second line): its dropdown has an Off choice and "Retrain my voice…"; on a mic not yet trained
   there is no dropdown, just "Train my voice"; Background noise stays an on/off switch; the rest of the renders OK.
-- **Voice match robustness** (Caleb, 16 Dec 2026, "run the tests"): recognise him when he mumbles,
+- **Voice match robustness** **(BUILT in 1.7.0, 17 Dec 2026: TitaNet-small matcher plus six speaking
+  styles; plan `docs/superpowers/plans/2026-12-17-voice-match-1.7.0.md`, changes in `docs/fork/CHANGES.md`)**
+  (Caleb, 16 Dec 2026, "run the tests"): recognise him when he mumbles,
   chews, drinks or sounds tired. Offline test round first, numbers before building: (1) several
   training styles matched by closest instead of one average; (2) his loudness in his own collar mic
   as evidence it's him; (3) voice match weighed over the whole sentence, not each half-second;

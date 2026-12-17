@@ -20,7 +20,9 @@ import Foundation
 struct VoiceProfile: Codable, Equatable {
     /// Bumped when the way a profile is built changes, so cached ones are rebuilt.
     /// 2 (1.5.0): keeps his 1 s check windows (embeddings and scores) for the other-voice guard.
-    static let currentVersion = 2
+    /// 3 (1.7.0): records the voice matcher it was built with (`model`); kept in that model's own
+    /// folder, so 1.6.3's version 2 files are never overwritten (rollback stays clean).
+    static let currentVersion = 3
 
     static let referenceWindowMs = 1500
     static let referenceHopMs = 750
@@ -31,16 +33,19 @@ struct VoiceProfile: Codable, Equatable {
     static let minSpeechSeconds = 4.0
     static let minCheckWindows = 4
 
-    // Personal threshold (see `personalThreshold`).
-    static let thresholdMargin: Float = 0.10
-    static let thresholdFloor: Float = 0.35
-    static let thresholdCeiling: Float = 0.45
+    // Personal threshold (see `personalThreshold`), from the voice matcher's spec (1.7.0).
+    static var thresholdMargin: Float { SpeakerModelSpec.current.thresholdMargin }
+    static var thresholdFloor: Float { SpeakerModelSpec.current.thresholdFloor }
+    static var thresholdCeiling: Float { SpeakerModelSpec.current.thresholdCeiling }
 
     // Training level advice, same lines as the replay report's input-level advice.
     static let quietSpeechPeakDB: Float = -24
     static let clipPeakDB: Float = 20 * log10(MicMeter.clipLevel) // -1 dBFS, as the meter
 
     var version: Int
+    /// The voice matcher it was built with (`SpeakerModelSpec.id`, since version 3). A profile is
+    /// only ever used with its own model: scores from different models can't be compared.
+    var model: String = SpeakerModelSpec.current.id
     /// Fingerprint of the training sample this was built from.
     var sampleKey: String
     /// Unit length.
@@ -106,8 +111,11 @@ struct VoiceProfile: Codable, Equatable {
     }
 
     /// The speaker gate's threshold for one training: the 10th percentile of his own 1 s
-    /// windows minus 0.10, kept between 0.35 and 0.45. The single source of truth: the live
-    /// gate and the replay report both call this (through the profile).
+    /// windows minus a margin, kept between a floor and a ceiling, all from the voice matcher's
+    /// spec (`SpeakerModelSpec.personalThreshold`; TitaNet-small since 1.7.0: minus 0.10, between
+    /// 0.35 and 0.40, so his training's low tenth 0.469 gives 0.369). The single source of truth:
+    /// the live gate and the replay report both call this (through the profile).
+    /// The reasoning below is 1.6.3's (ResNet, ceiling 0.45); TitaNet's is in `SpeakerModelSpec`.
     ///   - 10th percentile minus 0.10: ~90% of his training windows clear the line with room
     ///     to spare for live conditions (other position, room noise, dictation instead of
     ///     reading aloud), which score lower than the training itself.
@@ -120,7 +128,7 @@ struct VoiceProfile: Codable, Equatable {
     ///     scored at most 0.42 and 90% of them under 0.35. A training that would need a lower
     ///     line is rated poor, and the app asks him to retrain rather than lowering the bar.
     static func personalThreshold(low: Float) -> Float {
-        min(thresholdCeiling, max(thresholdFloor, low - thresholdMargin))
+        SpeakerModelSpec.current.personalThreshold(low: low)
     }
 
     enum Failure: Error, Equatable {
@@ -218,7 +226,7 @@ struct VoiceProfile: Codable, Equatable {
         let maxPeak = sample48k.reduce(Float(0)) { max($0, abs($1)) }
 
         return .success(VoiceProfile(
-            version: currentVersion, sampleKey: key(for: sample48k), embedding: unit(sum),
+            version: currentVersion, model: SpeakerModelSpec.current.id, sampleKey: key(for: sample48k), embedding: unit(sum),
             referenceWindows: e.count, checkWindows: sims.count, matchMedian: med, matchLow: low,
             checkEmbeddings: checkEmbeddings, checkSimilarities: checkSimilarities,
             speechSeconds: seconds,
@@ -250,16 +258,28 @@ enum VoiceCheck: Equatable {
 /// its fingerprint), owner-only. Computed once per training: the 1 s and 1.5 s windows of a
 /// 30 s training take a few seconds of CPU, far too long for the processing thread, which
 /// only ever asks `known(for:)` and has `ensure` build in the background on a miss.
+///
+/// Since 1.7.0 in the voice matcher's own folder (`profileDirectory`, created owner-only), never
+/// at the top level: 1.6.3's version 2 profiles there are never read, written or deleted here, so
+/// rolling back to 1.6.3 finds its own files, and returning finds these (no back-and-forth
+/// rebuilding). A training without a profile in this folder is simply re-checked in the
+/// background on first use, as any new training is.
 enum VoiceProfileStore {
-    /// Settable so a test harness never touches the app's folder.
+    /// The app's data folder (the profiles go in its `profileDirectory`). Settable so a test
+    /// harness never touches the app's folder.
     static var directory: URL = Diag.directory
 
-    /// Whose profile: his own (`voice-profile-<key>.json`, as before) or an other voice's
-    /// (`other-voice-profile-<key>.json`, 1.5.0). Separate names, so deleting a colleague can
+    /// The current voice matcher's profile folder inside `directory`.
+    static var profileDirectory: URL { SpeakerModelSpec.current.profileDirectory(in: directory) }
+
+    /// Whose profile: his own (`voice-profile-<key>.json`, as before), an other voice's
+    /// (`other-voice-profile-<key>.json`, 1.5.0) or one of his speaking styles
+    /// (`voice-style-profile-<key>.json`, 1.7.0). Separate names, so deleting a colleague can
     /// never remove or block his own profile, even for an identical recording (review M8).
     enum Kind: String {
         case owner = "voice-profile-"
         case other = "other-voice-profile-"
+        case style = "voice-style-profile-"
     }
 
     /// One build at a time, so two requests for the same training never build it twice
@@ -278,7 +298,7 @@ enum VoiceProfileStore {
     private static let buildQueue = DispatchQueue(label: "VoiceIsolator.VoiceProfile", qos: .utility)
 
     static func url(key: String, kind: Kind = .owner) -> URL {
-        directory.appendingPathComponent("\(kind.rawValue)\(key).json")
+        profileDirectory.appendingPathComponent("\(kind.rawValue)\(key).json")
     }
 
     private static func slot(_ key: String, _ kind: Kind) -> String { kind.rawValue + key }
@@ -290,7 +310,7 @@ enum VoiceProfileStore {
     private static func cached(key: String, kind: Kind) -> VoiceProfile? {
         guard let data = try? Data(contentsOf: url(key: key, kind: kind)),
               let p = try? JSONDecoder().decode(VoiceProfile.self, from: data),
-              p.version == VoiceProfile.currentVersion, p.sampleKey == key
+              p.version == VoiceProfile.currentVersion, p.model == SpeakerModelSpec.current.id, p.sampleKey == key
         else { return nil }
         return p
     }
@@ -315,6 +335,9 @@ enum VoiceProfileStore {
         guard !forgotten.contains(slot(p.sampleKey, kind)) else { return false }
         let file = url(key: p.sampleKey, kind: kind)
         var ok = false
+        // The folder, owner-only from the start (an existing one is left as it is; if it can't be
+        // made, the write below fails and is logged).
+        _ = mkdir(profileDirectory.path, 0o700)
         if let data = try? JSONEncoder().encode(p) {
             let tmp = file.path + ".tmp"
             unlink(tmp)

@@ -35,7 +35,8 @@ enum GateRules {
     /// percentile -0.19). Overlap still costs him some words, mostly as in 1.4.2 (his own match
     /// drops below his threshold when another voice is mixed in); the veto's own share is small.
     /// A constant on purpose: not a setting. With no other voices trained the rule is 1.4.2's.
-    static let otherVoiceMargin: Float = -0.05
+    /// 1.7.0: from `SpeakerModelSpec.current` (TitaNet-small: -0.05, tested unchanged).
+    static let otherVoiceMargin: Float = SpeakerModelSpec.current.vetoMargin
 
     struct VoiceMatchDecision: Equatable {
         /// The window counts as him (the gate may open).
@@ -114,14 +115,18 @@ enum GateRules {
     /// Not fixed by any veto rule, 1.4.2 included: about 1 s of a colleague's reply with no gap
     /// passes (B: 10.7 s of 29.8 s over ten replies), because the 1 s match window still holds
     /// his speech, plus the 300 ms look-ahead and the 400 ms hold.
-    static let confirmationLapseWindows = 2
+    /// 1.7.0: from `SpeakerModelSpec.current` (TitaNet-small: 2, tested unchanged).
+    static let confirmationLapseWindows = SpeakerModelSpec.current.confirmationLapseWindows
 
     /// One voice match window of a stretch. With no other voices this is exactly 1.4.2: him at or
     /// above his threshold; the stretch's first "not him" closes it, a later one only stops new
     /// frames opening; "him" opens the look-ahead.
+    /// `ownerSimilarity` is his score for the window: since 1.7.0 the best of his main training and
+    /// his speaking styles (`ownerScore`); with no styles, his main training's similarity as before.
     static func step(_ s: inout Stretch, ownerSimilarity sim: Float, personalThreshold: Float,
                      otherSimilarities others: [Float], margin: Float = otherVoiceMargin,
-                     lapseAfter: Int = confirmationLapseWindows) -> Step {
+                     lapseAfter: Int = confirmationLapseWindows,
+                     firstMatchBar: Float = firstMatchThresholdWithOthers) -> Step {
         let firstMatch = s.verdict == .unknown
         var decision: VoiceMatchDecision
         if s.confirmed {
@@ -140,7 +145,8 @@ enum GateRules {
                 }
             }
         } else {
-            let thr = matchThreshold(personal: personalThreshold, firstMatch: firstMatch, otherVoicesTrained: !others.isEmpty)
+            let thr = matchThreshold(personal: personalThreshold, firstMatch: firstMatch, otherVoicesTrained: !others.isEmpty,
+                                     bar: firstMatchBar)
             decision = voiceMatch(ownerSimilarity: sim, threshold: thr, otherSimilarities: others, margin: margin)
         }
         let was = s.verdict
@@ -195,12 +201,39 @@ enum GateRules {
     /// at once (`step`, `Stretch.provisional`). On his real recordings (RESULTS-overlap.md): his
     /// first-word loss 63 -> 25 ms per start (14 -> 5 of 68 starts losing 100 ms or more); an
     /// untrained visitor's leak 0.98 -> 1.23 s per 35 s, against 1.97 s if the hold were kept.
-    static let firstMatchThresholdWithOthers: Float = 0.30
+    /// 1.7.0: from `SpeakerModelSpec.current`. That evidence is ResNet's (0.30); TitaNet-small
+    /// scores lower, and the harness's 0.30 was 0.217 in raw TitaNet scores, so 0.22 (ruling R8: no trained
+    /// colleague's first window passed at 0.20 to 0.30 on his real recordings).
+    static let firstMatchThresholdWithOthers: Float = SpeakerModelSpec.current.firstMatchBarWithOthers
 
-    /// The similarity a voice match needs to count as him.
-    static func matchThreshold(personal: Float, firstMatch: Bool, otherVoicesTrained: Bool) -> Float {
+    /// The similarity a voice match needs to count as him. `bar` defaults to the current model's
+    /// first-match bar (a parameter so the bench can compare models).
+    static func matchThreshold(personal: Float, firstMatch: Bool, otherVoicesTrained: Bool,
+                               bar: Float = firstMatchThresholdWithOthers) -> Float {
         guard firstMatch, otherVoicesTrained else { return personal }
-        return min(personal, firstMatchThresholdWithOthers)
+        return min(personal, bar)
+    }
+
+    // MARK: His score over his main training and his speaking styles (1.7.0)
+
+    /// A style's similarity counts toward his score only at or above this (TitaNet 0.42; controller
+    /// ruling 17 Dec 2026, evidence in `SpeakerModelSpec.titanetSmall`).
+    static let styleBar: Float = SpeakerModelSpec.current.styleBar
+
+    /// His score for one window: the best of his similarity to his main training (slot 0, always
+    /// counted) and his similarities to each speaking style in use (slots 1...) that reach
+    /// `styleBar`, and which slot won (a tie goes to the lower slot, so to his main training). A
+    /// style under its bar is left out, for the first match too. Empty: (-1, -1), never him. One
+    /// threshold for the decision (his main training's), as tested; the colleague veto works on
+    /// this score, so a colleague can never win on a style's credit (`step`). Allocates nothing.
+    static func ownerScore(_ similarities: [Float], styleBar bar: Float = styleBar) -> (value: Float, index: Int) {
+        var best = -1
+        var value: Float = -1
+        for i in similarities.indices where best < 0 || (similarities[i] > value && (i == 0 || similarities[i] >= bar)) {
+            best = i
+            value = similarities[i]
+        }
+        return (value, best)
     }
 
     // MARK: Guard: an "other voice" that would veto him (review 1.5.0, I1)
@@ -213,7 +246,8 @@ enum GateRules {
     /// used; with the confirmation rule (`step`) its harm to him measured small (review round 2:
     /// a 30%-him profile kept 96.4% / 88.3% of his speech with a colleague 6 / 3 dB under him,
     /// against 96.9% / 88.3% with a clean one).
-    static let tooLikeOwner: Float = 0.75
+    /// 1.7.0: from `SpeakerModelSpec.current` (0.75 tuned on ResNet, kept for TitaNet by ruling R11).
+    static let tooLikeOwner: Float = SpeakerModelSpec.current.tooLikeOwner
 
     /// Backstop: his own training windows (1 s, each with its leave-one-out similarity to his
     /// reference) are scored against the candidate with the gate's rule at the margin; if more
@@ -221,7 +255,7 @@ enum GateRules {
     /// gives about 25 windows, so a single vetoed window refuses it. On the synthetic bench it
     /// never fired (0% for recordings up to 60% him: a mixed profile is never 0.05 closer to his
     /// windows than his own reference); it guards a profile that is closer to him than his own.
-    static let maxOwnerVetoShare: Float = 0.02
+    static let maxOwnerVetoShare: Float = SpeakerModelSpec.current.maxOwnerVetoShare
 
     /// His voice as the guard sees it: his reference and his own training windows.
     struct OwnerVoice {
@@ -236,6 +270,10 @@ enum GateRules {
         var embedding: [Float]
         /// Its training was rated poor (it recognises them inconsistently): never used.
         var poorQuality: Bool
+        /// Its 1 s check windows and their leave-one-out similarity to its own profile (since
+        /// profile version 2), for the style guard (b). Empty: no style can be checked against it.
+        var windows: [[Float]] = []
+        var windowSimilarities: [Float] = []
     }
 
     enum OtherVoiceUse: Equatable {
@@ -287,4 +325,97 @@ enum GateRules {
     static func usableOtherVoices(_ candidates: [OtherVoiceCandidate], owner: OwnerVoice?) -> [OtherVoiceRef] {
         candidates.filter { use(of: $0, owner: owner) == .usable }.map { OtherVoiceRef(id: $0.id, embedding: $0.embedding) }
     }
+
+    // MARK: Guards: a speaking style that isn't him or helps a colleague (1.7.0)
+
+    /// Share of a colleague's windows a style may credit, or of a style's windows a colleague may
+    /// mute (2%, as for colleagues).
+    static let maxStyleShare: Float = SpeakerModelSpec.current.maxStyleShare
+    /// A style less like his main training than this isn't him (0.45, ruling R9: his most similar colleague
+    /// 0.322, his weakest real style 0.594).
+    static let styleMinLikeness: Float = SpeakerModelSpec.current.styleMinLikeness
+
+    /// One of his speaking styles as the guards see it: its id (the style's kind, never a name),
+    /// its reference, and its own 1 s check windows with their leave-one-out similarity.
+    struct StyleCandidate {
+        var id: String
+        var embedding: [Float]
+        var windows: [[Float]]
+        var windowSimilarities: [Float]
+    }
+
+    enum StyleUse: Equatable {
+        case usable
+        /// (a) Likeness to his main training under `styleMinLikeness`: not him (say, a colleague
+        /// talking during the recording).
+        case notYou(Float)
+        /// (b) It would let this share of the colleague's (id) own windows count as him, unvetoed.
+        case givesCredit(String, Float)
+        /// (c) This share of the style's own windows would be vetoed by the colleague (id).
+        case mutedBy(String, Float)
+        /// Another size than his main training (or a colleague's), no check windows, or a number that
+    /// isn't finite (a broken model output): can't be checked.
+        case wrongSize
+    }
+
+    /// Whether a style may reach the gate. Colleagues are vetted against his main training only
+    /// (`use(of:owner:)`), so styles never change which colleagues are used; on a clash the style
+    /// is refused and the colleague kept (ruling R5). `threshold` is his main training's.
+    static func styleUse(style: StyleCandidate, main: OwnerVoice, usableColleagues: [OtherVoiceCandidate],
+                         threshold: Float, margin: Float = otherVoiceMargin) -> StyleUse {
+        let n = style.embedding.count
+        guard n > 0, n == main.embedding.count, !style.windows.isEmpty,
+              style.windows.count == style.windowSimilarities.count,
+              style.windows.allSatisfy({ $0.count == n }),
+              style.embedding.allSatisfy(\.isFinite), style.windows.allSatisfy({ $0.allSatisfy(\.isFinite) }),
+              usableColleagues.allSatisfy({ $0.embedding.count == n })
+        else { return .wrongSize }
+        let like = likeness(style.embedding, main.embedding)
+        if like < styleMinLikeness { return .notYou(like) }
+        for c in usableColleagues {
+            // (b) Its own windows that would count as him on this style and not be vetoed by its
+            // own profile. No windows: nothing shows it's safe, refused.
+            let m = min(c.windows.count, c.windowSimilarities.count)
+            var credited = 0
+            for j in 0..<m {
+                let s = likeness(c.windows[j], style.embedding)
+                if s >= threshold && s - c.windowSimilarities[j] >= margin { credited += 1 }
+            }
+            let credit: Float = m == 0 ? 1 : Float(credited) / Float(m)
+            if credit > maxStyleShare { return .givesCredit(c.id, credit) }
+            // (c) The style's own windows the colleague would veto.
+            var muted = 0
+            for i in style.windows.indices where style.windowSimilarities[i] - likeness(style.windows[i], c.embedding) < margin {
+                muted += 1
+            }
+            let mute = Float(muted) / Float(style.windows.count)
+            if mute > maxStyleShare { return .mutedBy(c.id, mute) }
+        }
+        return .usable
+    }
+
+    /// The styles the gate may use: only those `styleUse` passes.
+    static func usableStyles(_ styles: [StyleCandidate], main: OwnerVoice, usableColleagues: [OtherVoiceCandidate],
+                             threshold: Float) -> [OwnerStyleRef] {
+        styles.filter { styleUse(style: $0, main: main, usableColleagues: usableColleagues, threshold: threshold) == .usable }
+            .map { OwnerStyleRef(id: $0.id, embedding: $0.embedding) }
+    }
+
+    /// Everything the speaker gate gets besides his main training: the colleagues `use(of:owner:)`
+    /// passes (never depending on the styles) and the styles that pass their guards against those
+    /// colleagues. None without his main training on that mic.
+    static func gateVoices(owner: OwnerVoice?, threshold: Float, colleagues: [OtherVoiceCandidate],
+                           styles: [StyleCandidate]) -> (others: [OtherVoiceRef], styles: [OwnerStyleRef]) {
+        let usable = colleagues.filter { use(of: $0, owner: owner) == .usable }
+        let others = usable.map { OtherVoiceRef(id: $0.id, embedding: $0.embedding) }
+        guard let owner, !owner.embedding.isEmpty else { return (others, []) }
+        return (others, usableStyles(styles, main: owner, usableColleagues: usable, threshold: threshold))
+    }
+}
+
+/// One of his speaking styles as the gate sees it (1.7.0): an id (the style's kind, never a name)
+/// and the unit-length reference embedding from its voice profile.
+struct OwnerStyleRef: Equatable {
+    var id: String
+    var embedding: [Float]
 }

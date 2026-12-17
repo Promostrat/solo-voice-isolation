@@ -11,38 +11,8 @@ struct ProcessingOptions: Equatable {
     var outputGainDB: Float = 0
 }
 
-/// Model files shipped inside the app bundle.
-struct ModelFiles {
-    let noise: URL
-    let voxEnroll: URL
-    let voxChunk: URL
-    /// Voice gate models (Silero VAD, WeSpeaker): nil when missing from the bundle. Only the
-    /// gate modes need them, so the other modes still work without them.
-    var vad: URL? = nil
-    var speaker: URL? = nil
-
-    var hasGateModels: Bool { vad != nil && speaker != nil }
-
-    static func inBundle() -> ModelFiles? {
-        guard let base = Bundle.main.resourceURL?.appendingPathComponent("Models") else { return nil }
-        let fm = FileManager.default
-        func optional(_ name: String) -> URL? {
-            let u = base.appendingPathComponent(name)
-            return fm.fileExists(atPath: u.path) ? u : nil
-        }
-        let files = ModelFiles(
-            noise: base.appendingPathComponent("dpdfnet2_48khz_hr.onnx"),
-            voxEnroll: base.appendingPathComponent("voxlock/enroll.onnx"),
-            voxChunk: base.appendingPathComponent("voxlock/chunk_int8.onnx"),
-            vad: optional("silero_vad.onnx"),
-            speaker: optional("speaker.onnx"))
-        guard fm.fileExists(atPath: files.noise.path),
-              fm.fileExists(atPath: files.voxEnroll.path),
-              fm.fileExists(atPath: files.voxChunk.path)
-        else { return nil }
-        return files
-    }
-}
+// `ModelFiles` (the model files shipped inside the app bundle) is in SherpaModels.swift since
+// 1.7.0, so its choice of voice matcher file can be tested on its own.
 
 /// Keeps loaded models alive between pipeline runs. The app closes the real mic
 /// whenever no app listens to the virtual mic, so without this every Raycast
@@ -126,9 +96,27 @@ final class ModelCache {
         return makeBoosted("speech detector") { LiveSpeechDetector(model: url) }
     }
 
+    /// The voice matcher (`SpeakerModelSpec.current`), logged by name either way. Missing or
+    /// failing: nil, and the gate modes say loudly that other voices are NOT being removed.
+    private static let missingSpeakerLock = NSLock()
+    private static var missingSpeakerLogged = false
+
     static func loadSpeaker(_ m: ModelFiles) -> SpeakerEmbedder? {
-        guard let url = m.speaker else { return nil }
-        return makeBoosted("voice matcher") { SpeakerEmbedder(model: url, threads: gateThreads) }
+        let spec = SpeakerModelSpec.current
+        guard let url = m.speaker else {
+            // Once per run: every gate rebuild asks again (chunk 1 review, minor 5). The gate modes'
+            // own loud warning stays up the whole time.
+            missingSpeakerLock.lock()
+            let first = !missingSpeakerLogged
+            missingSpeakerLogged = true
+            missingSpeakerLock.unlock()
+            if first { Diag.note("voice matcher FAILED to load: \(spec.fileName) is missing from the app") }
+            return nil
+        }
+        let embedder = makeBoosted("voice matcher") { SpeakerEmbedder(model: url, threads: gateThreads) }
+        Diag.note(embedder.map { "voice matcher: \(spec.displayName) (\(spec.fileName), \($0.dim)-dim)" }
+                  ?? "voice matcher FAILED to load (\(spec.fileName))")
+        return embedder
     }
 
     /// Frees the loaded models (the app calls this after an hour unused).
@@ -277,6 +265,17 @@ final class Processor {
         var otherVetoes = 0
         var otherCompareNanos: UInt64 = 0
         var otherCompareWindows = 0
+        /// Speaker gate with his speaking styles (1.7.0): how many it used (newest gate), and over
+        /// the session the time their comparisons took.
+        var ownerStylesInGate = 0
+        var styleCompareNanos: UInt64 = 0
+        var styleCompareWindows = 0
+        /// Over the session, every voice match window's score (his best over his main training
+        /// and styles) in `VoiceGate.histogramBins` bins (0.00 to 0.99), and per profile slot (main
+        /// training, then each style slot) the windows it won that counted as him. Filled by
+        /// `currentStats()`; empty when no speaker gate ran.
+        var matchHistogram: [Int] = []
+        var styleWins: [Int] = []
         /// The processing thread's scheduling as read back from the kernel (diagnostics).
         var threadPolicy: String?
         /// Times the processing thread skipped a backlog it could no longer catch up on.
@@ -300,6 +299,18 @@ final class Processor {
     /// Other voices to reject on this mic (1.5.0), already checked against his voice.
     private var otherVoices: [OtherVoiceRef] = []
     private var otherVoicesVersion = 0
+    /// His speaking styles on this mic (1.7.0), already checked by `GateRules.styleUse`.
+    private var ownerStyles: [OwnerStyleRef] = []
+    private var ownerStylesVersion = 0
+    /// The session's match histogram and style wins (`Stats`), written in place by the processing
+    /// thread under the lock; `currentStats()` hands out copies, so these buffers are never shared
+    /// and updating them never allocates on the processing thread.
+    private var liveHistogram = [Int](repeating: 0, count: VoiceGate.histogramBins)
+    private var liveStyleWins = [Int](repeating: 0, count: VoiceGate.maxOwnerStyles + 1)
+    /// `currentStats()`'s own copies of those (its lock, never the processing thread's).
+    private let snapshotLock = NSLock()
+    private var snapHistogram = [Int](repeating: 0, count: VoiceGate.histogramBins)
+    private var snapStyleWins = [Int](repeating: 0, count: VoiceGate.maxOwnerStyles + 1)
     /// Bumped when a background voice training check finishes, so the gate is rebuilt.
     private var profileReadyVersion = 0
     private var running = false
@@ -357,6 +368,17 @@ final class Processor {
         lock.unlock()
     }
 
+    /// His speaking styles for the speaker gate (1.7.0): swapped into a running gate in place
+    /// (`VoiceGate.setStyles`), so a style finishing its check mid-session doesn't rebuild it.
+    func update(ownerStyles: [OwnerStyleRef]) {
+        lock.lock()
+        if ownerStyles != self.ownerStyles {
+            self.ownerStyles = ownerStyles
+            ownerStylesVersion += 1
+        }
+        lock.unlock()
+    }
+
     /// Whether raw blocks from now on count as dictation for the replay report.
     func update(collectsDictation: Bool) {
         lock.lock()
@@ -372,9 +394,24 @@ final class Processor {
     }
 
     func currentStats() -> Stats {
+        // Under the processing thread's lock only fixed-size copies into storage of the caller's
+        // side (no allocation while the processing thread may be waiting); the arrays handed out
+        // are made after the lock is released (chunk 1 review, minor 6).
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
         lock.lock()
-        defer { lock.unlock() }
-        return stats
+        var s = stats
+        for i in snapHistogram.indices { snapHistogram[i] = liveHistogram[i] }
+        for i in snapStyleWins.indices { snapStyleWins[i] = liveStyleWins[i] }
+        lock.unlock()
+        // Fresh copies (never sharing the snapshot buffers, so the next snapshot writes in place).
+        s.matchHistogram = snapHistogram.withUnsafeBufferPointer { Array($0) }
+        s.styleWins = snapStyleWins.withUnsafeBufferPointer { Array($0) }
+        if s.matchHistogram.allSatisfy({ $0 == 0 }) {
+            s.matchHistogram = []
+            s.styleWins = []
+        }
+        return s
     }
 
     /// Records `seconds` of the (noise-reduced) mic signal for voice enrollment.
@@ -553,6 +590,7 @@ final class Processor {
         var seenVoice = -1
         var seenProfile = 0
         var seenOthers = -1
+        var seenStyles = -1
         var voiceSampleSet = false   // VoxLock holds the current sample
 
         // Queue bookkeeping: which chunk next, where its output goes, backlog skips.
@@ -579,6 +617,10 @@ final class Processor {
         // Gate share of time open, over the whole session (across mode changes).
         var gateOut = 0, gateOpen = 0
         var vetoes = 0, compareNanos: UInt64 = 0, compareWindows = 0
+        var styleNanos: UInt64 = 0, styleWindows = 0
+        // Match histogram and style wins of the gates already replaced this session (fixed size).
+        var pastHistogram = [Int](repeating: 0, count: VoiceGate.histogramBins)
+        var pastStyleWins = [Int](repeating: 0, count: VoiceGate.maxOwnerStyles + 1)
         func tallyGate() {
             if let g = stage?.gate {
                 gateOut += g.samplesOut
@@ -586,6 +628,9 @@ final class Processor {
                 vetoes += g.otherVetoes
                 compareNanos += g.otherCompareNanos
                 compareWindows += g.otherCompareWindows
+                styleNanos += g.styleCompareNanos
+                styleWindows += g.styleCompareWindows
+                g.addMatchTallies(histogram: &pastHistogram, wins: &pastStyleWins)
             }
         }
         while true {
@@ -598,18 +643,20 @@ final class Processor {
             let pv = profileReadyVersion
             let others = otherVoices
             let otv = otherVoicesVersion
+            let styles = ownerStyles
+            let stv = ownerStylesVersion
             lock.unlock()
             if !keepGoing { break }
 
             // Apply option or voice changes. Models are loaded lazily, once.
-            if ov != seenOptions || vv != seenVoice || pv != seenProfile || otv != seenOthers {
+            if ov != seenOptions || vv != seenVoice || pv != seenProfile || otv != seenOthers || stv != seenStyles {
                 // Model loads (up to a second) never run under real-time scheduling: the
                 // kernel would demote the thread. The plan below sets it again.
                 if plan.realtime { _ = vi_thread_set_standard() }
                 let isolating = o.enabled && o.onlyMyVoice
-                // Only the other voices changed while no stage runs (e.g. waiting for his profile):
-                // no retry, so no repeated "voice gate waiting" lines; the next build uses them
-                // (review round 2, m5).
+                // Only the other voices (or his styles, 1.7.0) changed while no stage runs (e.g.
+                // waiting for his profile): no retry, so no repeated "voice gate waiting" lines; the
+                // next build uses them (review round 2, m5).
                 let onlyOthersChanged = ov == seenOptions && vv == seenVoice && pv == seenProfile
                 let rebuild = isolating && !(onlyOthersChanged && stage == nil)
                     && (stage == nil || vv != seenVoice || pv != seenProfile || o.isolation != opts.isolation
@@ -643,7 +690,12 @@ final class Processor {
                 // the gate's stretch and the voice filter carry on (review M5).
                 if !rebuild, otv != seenOthers, let g = stage?.gate, g.kind == .speaker {
                     g.setOthers(others)
-                    Diag.note("only my voice: \(others.count) other voice(s) to reject now")
+                    Diag.note("only my voice: \(g.reference.others.count) other voice(s) to reject now")
+                }
+                // His styles changed only: swapped in place the same way (1.7.0).
+                if !rebuild, stv != seenStyles, let g = stage?.gate, g.kind == .speaker {
+                    g.setStyles(styles)
+                    Diag.note("only my voice: \(g.reference.styles.count) speaking style(s) now")
                 }
                 if rebuild {
                     let mode = o.isolation
@@ -673,7 +725,10 @@ final class Processor {
                             switch cache.gateReference(sample: vs, speaker: kind == .speaker, models: models,
                                                        onReady: { [weak self] in self?.voiceProfileReady() }) {
                             case var .success(ref):
-                                if kind == .speaker { ref.others = others }
+                                if kind == .speaker {
+                                    ref.others = others
+                                    ref.styles = styles
+                                }
                                 gate = VoiceGate(kind: kind, reference: ref, detector: held.vad, embedder: embedder)
                                 if gate == nil {
                                     isolationError = "The voice gate could not start, so other voices are NOT being removed."
@@ -695,7 +750,8 @@ final class Processor {
                         isolationError = "\"Only my voice\" could not start, so other voices are NOT being removed."
                     }
                     let otherCount = gate?.reference.others.count ?? 0
-                    Diag.note("only my voice: \(mode.title) \(stage == nil ? "NOT running" : "ready")\(otherCount > 0 ? ", \(otherCount) other voice(s) to reject" : "")")
+                    let styleCount = gate?.reference.styles.count ?? 0
+                    Diag.note("only my voice: \(mode.title) \(stage == nil ? "NOT running" : "ready")\(otherCount > 0 ? ", \(otherCount) other voice(s) to reject" : "")\(styleCount > 0 ? ", \(styleCount) speaking style(s)" : "")")
                 }
                 // Fail-open, raw lead and scheduling for what now runs (FailOpenPlan).
                 let noiseOn = o.enabled && o.removeNoise && held.noise != nil
@@ -739,6 +795,7 @@ final class Processor {
                 seenVoice = vv
                 seenProfile = pv
                 seenOthers = otv
+                seenStyles = stv
                 // The new stage is ready: the window closes where its output is back, at the
                 // latest a second past the newest mic sample, so real lateness still shows.
                 if planned { vi_io_switch_ready(io, UInt32(SwitchOver.graceSamples)) }
@@ -844,6 +901,12 @@ final class Processor {
             stats.otherVetoes = vetoes + (gate?.otherVetoes ?? 0)
             stats.otherCompareNanos = compareNanos + (gate?.otherCompareNanos ?? 0)
             stats.otherCompareWindows = compareWindows + (gate?.otherCompareWindows ?? 0)
+            stats.ownerStylesInGate = gate?.reference.styles.count ?? 0
+            stats.styleCompareNanos = styleNanos + (gate?.styleCompareNanos ?? 0)
+            stats.styleCompareWindows = styleWindows + (gate?.styleCompareWindows ?? 0)
+            for i in liveHistogram.indices { liveHistogram[i] = pastHistogram[i] }
+            for i in liveStyleWins.indices { liveStyleWins[i] = pastStyleWins[i] }
+            gate?.addMatchTallies(histogram: &liveHistogram, wins: &liveStyleWins)
             stats.backlogSkips = pump.skips
             stats.startupUnfilteredFrames = io.pointee.startup_frames
             stats.switchUnfilteredFrames = io.pointee.switch_frames
