@@ -105,6 +105,16 @@ enum SoloTextTest {
         check(SoloText.micHint.contains(SoloText.micName), "mic hint names the virtual mic")
         check(SoloText.replayPrivacy == "The saved audio includes colleagues' voices near you.", "replay privacy line")
 
+        // Speaking styles (Caleb, 17 Dec 2026, 1.7.0): the training window's menu and Settings.
+        check(SoloText.whatToRecord == "What to record" && SoloText.myVoice == "My voice", "menu title and first item")
+        check(VoiceStyleKind.allCases.map(\.title) == ["Dictating", "Mumbling", "Chewing", "Tired", "Drinking", "Dictation bursts"],
+              "the six styles, in the menu's order")
+        check(SoloText.stylesRecorded(6) == "6 of 6 recorded", "Settings' count")
+        check(SoloText.whatToRecordItem(title: "Tired", recorded: true) == "Tired, recorded", "spoken tick")
+        check(VoiceStyleKind.allCases.allSatisfy { $0.instruction.count < 80 }, "each instruction fits one line")
+        check(SoloText.stylesInfo.contains("Retrain my voice") && SoloText.stylesInfo.contains("this Mac"),
+              "the styles' i says where to record them and that they stay on this Mac")
+
         if failures == 0 { print("solo_text_test: all passed") } else { print("solo_text_test: \(failures) failed"); exit(1) }
     }
 }
