@@ -1,12 +1,13 @@
 # Solo - Voice Isolation Utility (Promostrat fork of mac-voice-isolator): handover
 
-Last audited: v1.6.2 · 2026-12-16 · Solo rebrand session (Claude Opus 5.5, MacBook Pro)
+Last audited: v1.6.3 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, MacBook Pro)
 
 ## Start here
 - **What this is:** Caleb's fork of `ilirhushi/mac-voice-isolator`, renamed **Solo** in 1.6.0: a menu bar app plus
   CoreAudio virtual mic ("Solo Microphone (Isolated)") that removes other voices (VoxLock / voice gates trained on
   his voice) and noise (DPDFNet) locally. Purpose: clean input for Raycast Dictation in a shared office.
-- **State right now (17 Dec):** **Solo 1.6.2 installed** on the MacBook Pro, in daily use with Raycast on "Solo
+- **State right now (17 Dec, 11:49):** **Solo 1.6.3 installed** (F18 tail-saver no longer trips on a slow Raycast:
+  a still-up indicator is watched 60 s; his press during the watch passes; off/on re-arms). Before: **1.6.2** on the MacBook Pro, in daily use with Raycast on "Solo
   Microphone (Isolated)". 1.6.2: when the driver's 'viUs' count reads back nil (after an app-only install) macOS's
   reader list decides; status names Zoom and Google Chrome (Meet). 1.6.1: no false "Mac busy" on switch-overs; status
   "Ready · mic" (grey) or "<App> listening · mic"; `scripts/install.sh --app-only` (no password, always rebuilds).
@@ -51,8 +52,8 @@ Last audited: v1.6.2 · 2026-12-16 · Solo rebrand session (Claude Opus 5.5, Mac
 
 ## Roadmap
 ### Built
-- macOS reader list when the driver count is missing; Zoom/Chrome named in the status (v1.6.2)
-- No false Mac busy on switch-overs, status names the listening app, install --app-only (v1.6.1)
+- 1.6.1-1.6.3: no false Mac busy, status names the listening app, --app-only install, macOS reader list when the
+  driver count is missing, F18 tail-saver survives a slow Raycast
 - Solo rebrand: names, vector icon, menu bar glyph, native panel and Settings, installer Raycast guard, login-item move, off-screen renders (v1.6.0)
 - Other voices to reject (train or import), onset 9 dB, first-match and confirmation-lapse rules, gate-level
   tests (v1.5.0)
@@ -130,15 +131,13 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 - If Solo Microphone (Isolated) becomes the system default input, pick the Hollyland explicitly in the app.
 
 ## Recent sessions
+- 2026-12-17 (1.6.2 -> 1.6.3): Raycast's transcription got slow (its stream lags; not Solo, Tailscale or Little Snitch);
+  that falsely tripped the F18 tail-saver on 16 Dec 16:49, cutting dictation endings. Tier A NO-GO (press during the
+  watch still held) fixed, installed. Voice clips: normal + mumble done; chewing, tired, drinking, bursts to come.
 - 2026-12-16 (1.6.1 -> 1.6.2): found mic open 2 h+ after app-only install (driver count nil); Caleb's Zoom/Meet test
   named readers (zoom.us; Chrome helper unnamed); Tier A GO + 2 minors fixed. Next: offline voice-robustness tests once
   Caleb records 6 clips with `tools/record-voice-tests.command` (copy on his Desktop; clips in ~/Desktop/Solo voice
   tests: normal, mumble, chewing, tired, drinking, dictation bursts; raw Wireless mic, never in the repo).
-- 2026-12-16 (1.6.0 -> 1.6.1): Caleb's feedback: false Mac busy on toggle fixed, status wording (his pick, with app
-  names), desk colleague leak test; Tier A review + one fix round; installed app-only.
-- 2026-12-15 (evening, 1.5.0 -> 1.6.0): Solo rebrand. Name clash check; two builders in parallel (names/icons/installer,
-  panel/Settings); Tier A and chunk reviews, one fix round incl. Caleb's one-row "Only my voice"; whole-branch review GO.
-  Installed 23:13 (third password try; sudo shim needed). Push blocked by SSH key.
 - Older sessions: git log and docs/fork/CHANGES.md.
 
 ## Open questions
