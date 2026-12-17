@@ -138,8 +138,9 @@ to cut it off. With **Hold F18 until dictation audio is delivered** on (Settings
   seconds to finish a transcription, so an indicator still up 1.5 s later is only watched (once a
   second). If it is still up 60 s after the app sent F18, the app concludes Raycast ignored it,
   and F18 goes straight through (Settings shows "Raycast didn't respond to the held F18; passing
-  F18 straight through") until you turn the setting off and on, or quit and reopen Solo. Pressing
-  F18 yourself during those 60 s ends the check.
+  F18 straight through") until you turn the setting off and on, or quit and reopen Solo. F18
+  pressed while Raycast's indicator is still up after a held stop goes straight through (it
+  can't tell a stop from a new start then), and that check then no longer switches anything off.
 - If the indicator has never been seen after three starts (say Raycast redesigns it), F18 isn't
   held and the panel says "F18: goes straight to Raycast (can't see Raycast's dictation
   indicator)"; holding resumes by itself once the indicator is seen.

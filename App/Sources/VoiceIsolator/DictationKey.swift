@@ -105,6 +105,10 @@ enum PassReason: Equatable {
     case echoOfOwnSend
     /// A held stop didn't stop the app earlier this session: plain pass-through from then on.
     case notResponding
+    /// Pressed while Raycast's indicator is still up after our held stop (it is still finishing,
+    /// or ignored the stop): the indicator can't tell a stop from a start then, so never held
+    /// (1.6.3 review I1).
+    case raycastFinishing
 }
 
 enum SwallowReason: Equatable {
@@ -171,8 +175,8 @@ enum StopCheck: Equatable {
     case watching
     /// Gone at a later check: Raycast finished this long after the held stop.
     case finishedLate(seconds: Double)
-    /// Not known (no fresh poll): the watch ends, and never trips.
-    case unknown
+    /// Not known (no fresh poll) this long after the held stop: the watch ends, and never trips.
+    case unknown(seconds: Double)
     /// Up for the whole window: Raycast ignored the stop. Pass F18 through from now on.
     case notResponding
 
@@ -185,7 +189,9 @@ enum StopCheck: Equatable {
         case .notResponding:
             return "F18 stop: Raycast's dictation indicator still up \(Int(DictationKey.watchWindow)) s after the held stop: "
                 + "passing F18 straight through (turn the F18 setting off and on to retry)"
-        case .gone, .watching, .unknown:
+        case let .unknown(seconds):
+            return "Raycast's indicator no longer known \(Self.seconds(seconds)) s after the held stop; stopped watching"
+        case .gone, .watching:
             return nil
         }
     }
@@ -206,8 +212,12 @@ enum StopCheck: Equatable {
 ///   repeat never starts a hold.
 /// - A release is swallowed when its press was (also when the hold has already sent).
 /// - An untagged F18 within `echoWindow` of our own send passes (a re-poster's copy).
-/// - A held stop is watched afterwards (`checkStop`); a real F18 press ends the watch (the
-///   app's state is his again) and is decided by the rules above, like any press.
+/// - A held stop is watched afterwards (`checkStop`). A real F18 press during the watch:
+///   - the indicator gone (Raycast finished): the watch ends and the rules above decide;
+///   - the indicator still up: the press **passes** (with its release and repeats), never
+///     held: while Raycast is still finishing, "indicator up" can't tell a stop from a new start.
+///     The watch then can't trip (his presses changed Raycast's state) and only follows the
+///     indicator until it goes away; every press until then passes too.
 /// - After `notResponding`, every F18 passes.
 struct DictationKeyRules {
     struct Hold: Equatable {
@@ -222,6 +232,9 @@ struct DictationKeyRules {
         var nextCheck: TimeInterval
         /// Still up at the first check (logged once).
         var saidStillFinishing = false
+        /// His presses passed during this watch (`PassReason.raycastFinishing`). After one, the
+        /// watch never trips: it only follows the indicator until it goes away.
+        var passedPresses = 0
     }
 
     private(set) var hold: Hold?
@@ -261,15 +274,24 @@ struct DictationKeyRules {
             swallowingPress = false
             guard !e.modifiers else { return .pass(.modifiers) }
             if let t = lastSent, now - t < DictationKey.echoWindow { return .pass(.echoOfOwnSend) }
-            // A real press after our send: the app's state is his again, so the check is moot.
-            watch = nil
             if hold != nil {
+                watch = nil
                 swallowingPress = true
                 return .swallow(.pressedDuringHold)
             }
-            guard featureOn else { return .pass(.featureOff) }
-            guard !notResponding else { return .pass(.notResponding) }
+            guard featureOn else { watch = nil; return .pass(.featureOff) }
+            guard !notResponding else { watch = nil; return .pass(.notResponding) }
             let c = context()
+            if var w = watch {
+                // A real press while a sent stop is watched. Still up: Raycast is still finishing
+                // (or ignored the stop), so this press is never held. Gone: the usual rules.
+                if c.dictating && !c.indicatorMissing {
+                    w.passedPresses += 1
+                    watch = w
+                    return .pass(.raycastFinishing)
+                }
+                watch = nil
+            }
             guard !c.indicatorMissing else { return .pass(.indicatorNotFound) }
             guard c.dictating else { return .pass(.notDictating) }
             guard let target = c.target else { return .pass(.audioNotRunning) }
@@ -342,11 +364,18 @@ struct DictationKeyRules {
         switch indicatorVisible() {
         case nil:
             watch = nil
-            return .unknown
+            return .unknown(seconds: now - w.sentAt)
         case false?:
             watch = nil
             return first ? .gone : .finishedLate(seconds: now - w.sentAt)
         case true?:
+            if w.passedPresses > 0 {
+                // His presses passed during the watch: follow the indicator, never trip.
+                w.saidStillFinishing = true
+                w.nextCheck = now + DictationKey.watchInterval
+                watch = w
+                return first ? .stillFinishing : .watching
+            }
             let end = w.sentAt + watchWindow
             if now >= end {
                 watch = nil

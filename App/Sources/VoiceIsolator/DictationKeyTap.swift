@@ -62,7 +62,8 @@ struct DictationKeyTapSystem {
 ///   `DictationKey.syntheticTag` so this tap passes it. `DictationKey.verifyAfter` later the stop
 ///   is checked: an indicator still up is watched once a second (Raycast can take many seconds
 ///   to finish), and only one up for the whole `DictationKey.watchWindow` makes the tap pass F18
-///   through for good (`hooks.notResponding`). A press of his ends the watch.
+///   through for good (`hooks.notResponding`). A press of his while the indicator is still up
+///   passes straight through and the watch can no longer trip (DictationKeyRules).
 /// - Escape during a hold sends the held F18 first, then the Escape.
 /// - Removing the tap (feature off, app quitting) sends a held stop first. If the app crashes
 ///   the tap dies with it and F18 reaches Raycast directly again.
@@ -206,7 +207,7 @@ final class DictationKeyTap: @unchecked Sendable {
             isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
             userData: event.getIntegerValueField(.eventSourceUserData),
             modifiers: !flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty)
-        let wasWatching = rules.watch?.saidStillFinishing == true
+        let hadWatch = rules.watch != nil
         let decision = rules.decide(press, featureOn: true, now: entered) { [hooks] in
             // The press position first: it is "now".
             let target = hooks.pressTarget()
@@ -221,10 +222,11 @@ final class DictationKeyTap: @unchecked Sendable {
                 return pass
             }
         }
-        if wasWatching && rules.watch == nil {
-            hooks.log("F18 pressed while Raycast was still finishing: stopped watching")
-            updatePolling()
+        if decision == .pass(.raycastFinishing) && rules.watch?.passedPresses == 1 {
+            // Once per watch.
+            hooks.log("F18 pressed while Raycast was still finishing: passed straight through")
         }
+        if hadWatch && rules.watch == nil { updatePolling() }
         if let line = decision.logLine { hooks.log(line) }
         if decision == .pass(.indicatorNotFound) && !saidIndicatorMissing {
             saidIndicatorMissing = true
