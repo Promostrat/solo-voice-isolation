@@ -160,7 +160,17 @@ Builders render the training window (each state) and the Settings section off-sc
 - R4: Profiles live in a per-model folder; 1.7.0 never touches the top-level 1.6.3 profiles except deleting a removed colleague's old profile (as today).
 - R5: On a style-versus-colleague clash, drop the style.
 - R6: A mismatched profile size means a loud gate failure, never a silent "not him".
-- R7–R12: reserved for M1 to M6.
+- R7 (M1): all six styles on by default; guards refused none; trained-colleague leak 2.06% at 0 dB.
+- R8 (M2): first-match bar 0.22 kept (0 trained-colleague first windows passed at 0.20–0.30).
+- R9 (M3): styleMinLikeness 0.45 (strongest colleague 0.322; weakest real style 0.594).
+- R10 (M4): margin 0.10 (threshold 0.369); flat 0.35 doubles untrained leak.
+- R11 (M5): tooLikeOwner 0.75 kept; voice_gate_test passes on TitaNet, no limits rebased.
+- R12 (M6): TitaNet load 84–108 ms, +~100 MB RSS; 1 owner + 2 colleagues + 6 styles re-check ~11 s on one thread.
+- R13 (follow-up sweep): styles let untrained voices through 4.6–12.9% (11–17% at +6 dB). A style counts only at
+  >= styleBar 0.42 (main still uses T): untrained leak back to 1.47% / <=3.7% (+6 dB), trained 1.30 / 2.05%; his pass
+  95.6–96.2% (vs 83–88% no styles, 98–99% with no bar). Per-style rule bars failed (+6 dB 6.9–16.7%). Cost if wrong:
+  ~2–3 points of his gain; reversible by one constant.
+- Hash ad4a1802…789e confirmed on a fresh download; NeMo licence Apache-2.0, no NOTICE file.
 
 ## 8. Chunks
 
