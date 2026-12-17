@@ -19,9 +19,9 @@ Last audited: v1.7.1 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, Mac
     Settings: Hollyland gain 5, mono, NC off, noise filter off, 0 dB. The raw mic clips often (mic gain, not Solo).
   - 1.6.1-1.6.3: no false "Mac busy"; status "<App> listening · mic"; macOS reader list when the driver count is nil;
     F18 tail-saver watches a slow Raycast 60 s, off/on re-arms. `scripts/install.sh --app-only` (no password).
-  - Installing with the driver from a session needs a `sudo -A` shim plus `SUDO_ASKPASS` (see project memory).
+  - Driver installs from a session need a `sudo -A` shim plus `SUDO_ASKPASS`.
   - Raycast's own slowness (16-17 Dec): its streaming transcription stalls ("streaming_incomplete_with_speech") and
-    falls back to upload, 7-44 s; Caleb reported it to Raycast. Not Solo.
+    falls back to upload, 7-44 s. Raycast support: audio backlog at stop, check the network. Not Solo.
 - **The Solo rebrand (1.6.0), all per Caleb's 15 Dec decisions in `docs/ideas.md`:** visible names only (bundle ID
   `agency.prompt-digital.VoiceIsolator`, Application Support folder, driver UID, executable, log subsystem and the
   upstream attribution unchanged, so permissions and training survive); icon 1C as vector (`tools/make_icon.swift`);
@@ -58,8 +58,7 @@ Last audited: v1.7.1 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, Mac
   MacWhisper `mw` CLI, local Parakeet v3; live copy in his iCloud Drive/Raycast folder) (v1.7.1)
 - TitaNet-small matcher, speaking styles (training window "What to record", Settings styles list, import script),
   voice-match summary in the session line (v1.7.0)
-- 1.6.1-1.6.3: no false Mac busy, status names the listening app, --app-only install, macOS reader list when the
-  driver count is missing, F18 tail-saver survives a slow Raycast
+- 1.6.1-1.6.3: no false Mac busy, status names the app, --app-only install, reader list fallback, F18 vs slow Raycast
 - Solo rebrand: names, vector icon, menu bar glyph, native panel and Settings, installer Raycast guard, login-item move, off-screen renders (v1.6.0)
 - Other voices to reject (train or import), onset 9 dB, first-match and confirmation-lapse rules, gate-level
   tests (v1.5.0)
@@ -81,14 +80,17 @@ Last audited: v1.7.1 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, Mac
 ### Blocked
 - Real-voice validation — needs Caleb's enrolment and office use — since 2026-12-10
 ### Still to build
-1. **Next:** read his 1.7.0 dictation lines ("voice match median ... matched as ...") after a day of use; re-record
+1. **18 Dec:** line up `~/Library/Logs/netlog/<date>.csv` (`tools/netlog/`, LaunchAgent every 5 min 06:00-22:59
+   until 19 Dec; `install.sh --remove`) with Raycast's slow dictations: office uplink suspected. Speed Test
+   Raycast commands in `tools/raycast/` (live in his iCloud Drive/Raycast).
+2. **Next:** read his 1.7.0 dictation lines ("voice match median ... matched as ...") after a day of use; re-record
    styles on a T-shirt day (17 Dec clips were muffled by a shirt collar). Loudness as evidence: parked, needs
    colleague recordings at known distances.
-2. "Check my setup" (docs/ideas.md) if the readout and report stay ambiguous.
-3. At the log review: remove the worker-thread raise for the voice-filter path (the gates now run single-threaded on a
+3. "Check my setup" (docs/ideas.md) if the readout and report stay ambiguous.
+4. At the log review: remove the worker-thread raise for the voice-filter path (the gates now run single-threaded on a
    real-time thread, so it only matters there).
-4. Refactor the processing core around the mode his replay report picks (see docs/ideas.md).
-5. Mac mini install (same steps; needs its own password step).
+5. Refactor the processing core around the mode his replay report picks (see docs/ideas.md).
+6. Mac mini install (same steps; needs its own password step).
 ### Later / ideas parked
 - See `docs/ideas.md` ("Check my setup" in the app, level gate).
 
