@@ -4,15 +4,58 @@ import Foundation
 /// Thin Swift wrappers over the sherpa-onnx models the voice gates and the replay report use
 /// (Promostrat fork):
 ///   - Silero VAD: finds stretches of speech (shipped in the app).
-///   - WeSpeaker ResNet34: a voice "fingerprint" to tell Caleb from colleagues (shipped in the app).
+///   - NVIDIA NeMo TitaNet-small (since 1.7.0; WeSpeaker ResNet34 until 1.6.3): a voice
+///     "fingerprint" to tell Caleb from colleagues (shipped in the app, `SpeakerModelSpec.current`).
 ///   - Parakeet TDT 0.6B v3: offline transcription, to count words that leak through
 ///     (optional download, scripts/fetch-replay-models.sh; the app never fetches it).
 /// All three work on 16 kHz mono. Not thread-safe: create and use each on one thread.
 
+/// Model files shipped inside the app bundle.
+struct ModelFiles {
+    let noise: URL
+    let voxEnroll: URL
+    let voxChunk: URL
+    /// Voice gate models (Silero VAD, the voice matcher): nil when missing from the bundle. Only
+    /// the gate modes need them, so the other modes still work without them.
+    var vad: URL? = nil
+    /// Only the current voice matcher's own file (`SpeakerModelSpec.current.fileName`); an old
+    /// `speaker.onnx` (ResNet, 1.6.3) beside it is ignored, never loaded in its place.
+    var speaker: URL? = nil
+
+    var hasGateModels: Bool { vad != nil && speaker != nil }
+
+    static func inBundle() -> ModelFiles? {
+        guard let base = Bundle.main.resourceURL?.appendingPathComponent("Models") else { return nil }
+        return inBundle(base: base)
+    }
+
+    /// The models in one folder (the bundle's `Models`, or a test's). nil when the noise or the
+    /// VoxLock models are missing.
+    static func inBundle(base: URL) -> ModelFiles? {
+        let fm = FileManager.default
+        func optional(_ name: String) -> URL? {
+            let u = base.appendingPathComponent(name)
+            return fm.fileExists(atPath: u.path) ? u : nil
+        }
+        let files = ModelFiles(
+            noise: base.appendingPathComponent("dpdfnet2_48khz_hr.onnx"),
+            voxEnroll: base.appendingPathComponent("voxlock/enroll.onnx"),
+            voxChunk: base.appendingPathComponent("voxlock/chunk_int8.onnx"),
+            vad: optional("silero_vad.onnx"),
+            speaker: optional(SpeakerModelSpec.current.fileName))
+        guard fm.fileExists(atPath: files.noise.path),
+              fm.fileExists(atPath: files.voxEnroll.path),
+              fm.fileExists(atPath: files.voxChunk.path)
+        else { return nil }
+        return files
+    }
+}
+
 /// Where the replay models live, and which of them are present. The speech detector and
-/// the voice matcher ship inside the app (the voice gates use them live); the copies in the
-/// optional download folder are only used when the app's own are missing. Parakeet is only
-/// ever in the download folder.
+/// the voice matcher ship inside the app (the voice gates use them live). The speech detector
+/// falls back to the optional download folder when the app's own is missing; the voice matcher
+/// never does (1.7.0: the report uses the bundled matcher only, so it always matches what runs
+/// live). Parakeet is only ever in the download folder.
 enum ReplayModels {
     /// `~/Library/Application Support/VoiceIsolator/ReplayModels`. Settable so a test
     /// harness can point it at another (or a missing) folder.
@@ -30,7 +73,13 @@ enum ReplayModels {
     }
 
     static var vad: URL { preferBundled("silero_vad.onnx") }
-    static var speaker: URL { preferBundled("speaker.onnx") }
+    /// The bundled voice matcher only (no download-folder fallback: an old ResNet `speaker.onnx`
+    /// there must never be used). With no bundle folder, a path that can't exist, so
+    /// `hasSpeaker` is false and the report lists the matcher as missing.
+    static var speaker: URL {
+        (bundledDirectory ?? URL(fileURLWithPath: "/dev/null/no-bundle", isDirectory: true))
+            .appendingPathComponent(SpeakerModelSpec.current.fileName)
+    }
     static var parakeetEncoder: URL { directory.appendingPathComponent("parakeet/encoder.int8.onnx") }
     static var parakeetDecoder: URL { directory.appendingPathComponent("parakeet/decoder.int8.onnx") }
     static var parakeetJoiner: URL { directory.appendingPathComponent("parakeet/joiner.int8.onnx") }
@@ -160,8 +209,14 @@ final class LiveSpeechDetector {
 final class SpeakerEmbedder {
     static let sampleRate = 16000
     private let handle: OpaquePointer
+    /// Numbers per voice (192 for TitaNet-small). Profiles of another size can't be compared
+    /// with it (`VoiceGate` refuses to start rather than score every window 0).
+    let dim: Int
 
-    init?(model: URL, threads: Int) {
+    /// nil when the model can't be loaded, or gives another number of values per voice than
+    /// `expectedDim` (the current voice matcher's): a wrong file under the right name is refused
+    /// (logged), never used.
+    init?(model: URL, threads: Int, expectedDim: Int = SpeakerModelSpec.current.dim) {
         let strings = CStrings()
         var config = SherpaOnnxSpeakerEmbeddingExtractorConfig()
         config.model = strings.make(model.path)
@@ -169,7 +224,14 @@ final class SpeakerEmbedder {
         config.debug = 0
         config.provider = strings.make("cpu")
         guard let h = SherpaOnnxCreateSpeakerEmbeddingExtractor(&config) else { return nil }
+        let d = Int(SherpaOnnxSpeakerEmbeddingExtractorDim(h))
+        guard d == expectedDim else {
+            SherpaOnnxDestroySpeakerEmbeddingExtractor(h)
+            Diag.error("voice matcher refused: it gives \(d) values per voice, \(expectedDim) expected (wrong model file)")
+            return nil
+        }
         handle = h
+        dim = d
     }
 
     deinit { SherpaOnnxDestroySpeakerEmbeddingExtractor(handle) }
@@ -186,7 +248,6 @@ final class SpeakerEmbedder {
               let v = SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding(handle, stream)
         else { return nil }
         defer { SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding(v) }
-        let dim = Int(SherpaOnnxSpeakerEmbeddingExtractorDim(handle))
         return Array(UnsafeBufferPointer(start: v, count: dim))
     }
 

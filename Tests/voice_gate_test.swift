@@ -13,6 +13,13 @@
 //   - the Level gate ignores other voices (byte-identical output);
 //   - swapping colleagues into a running gate (setOthers) equals building it with them;
 //   - with real profiles, the guard uses the colleague and refuses a recording of the owner.
+// 1.7.0 (TitaNet-small, speaker-titanet-small.onnx):
+//   - the voice matcher gives 192 numbers per voice; a 256-number (ResNet) profile makes the speaker
+//     gate refuse to start (loud), and colleagues or styles of the wrong size are dropped;
+//   - a speaking style ("mumbled Fred": low-passed and 8 dB down) lets more of his mumbled speech
+//     through, while the colleague leaks no more than without it (plus 0.5 points);
+//   - styles swapped into a running gate (setStyles) equal building the gate with them;
+//   - the gate's match histogram and per-profile win counts add up.
 import AVFoundation
 import Foundation
 
@@ -50,28 +57,45 @@ enum VoiceGateTest {
         var open: Double
         var vetoes: Int
         var windows: Int
+        var histogram: [Int]
+        var wins: [Int]
     }
 
     static func run(_ kind: VoiceGate.Kind, _ ref: VoiceGate.Reference, _ x: [Float], models: URL,
-                    embedder: SpeakerEmbedder, swapIn: [OtherVoiceRef]? = nil) -> Run {
+                    embedder: SpeakerEmbedder, swapIn: [OtherVoiceRef]? = nil, swapStyles: [OwnerStyleRef]? = nil) -> Run {
         guard let live = LiveSpeechDetector(model: models.appendingPathComponent("silero_vad.onnx")),
               let gate = VoiceGate(kind: kind, reference: ref, detector: live, embedder: embedder) else {
             print("FAIL: gate"); exit(1)
         }
         if let swapIn { gate.setOthers(swapIn) }
+        if let swapStyles { gate.setStyles(swapStyles) }
         let padded = x + [Float](repeating: 0, count: 48000 / 2 + 48000 * 3 / 10)
         let chunk = 80 * 48
         var out: [Float] = []
         var i = 0
         while i + chunk <= padded.count { out += gate.process(Array(padded[i..<i + chunk])); i += chunk }
-        return Run(output: out, open: gate.openFraction, vetoes: gate.otherVetoes, windows: gate.embeddingsRun)
+        return Run(output: out, open: gate.openFraction, vetoes: gate.otherVetoes, windows: gate.embeddingsRun,
+                   histogram: gate.matchHistogram, wins: gate.styleWins)
+    }
+
+    /// Two-pole Butterworth low-pass (RBJ biquad) at 48 kHz, for the synthetic "mumbled" voice.
+    static func lowPass(_ x: [Float], hz: Double) -> [Float] {
+        let w = 2 * Double.pi * hz / 48000, c = cos(w), a = sin(w) / (2 * 0.70710678)
+        let b0 = (1 - c) / 2, b1 = 1 - c, b2 = (1 - c) / 2, a0 = 1 + a, a1 = -2 * c, a2 = 1 - a
+        var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0
+        return x.map { v in
+            let xv = Double(v)
+            let y = (b0 * xv + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0
+            x2 = x1; x1 = xv; y2 = y1; y1 = y
+            return Float(y)
+        }
     }
 
     static func main() {
         let models = URL(fileURLWithPath: CommandLine.arguments[1])
         let dir = CommandLine.arguments[2]
         func wav(_ n: String) -> [Float] { readWAV("\(dir)/\(n).wav") }
-        guard let embedder = SpeakerEmbedder(model: models.appendingPathComponent("speaker.onnx"), threads: 1),
+        guard let embedder = SpeakerEmbedder(model: models.appendingPathComponent(SpeakerModelSpec.current.fileName), threads: 1),
               let detector = SpeechDetector(model: models.appendingPathComponent("silero_vad.onnx")) else {
             print("FAIL: models"); exit(1)
         }
@@ -188,6 +212,84 @@ enum VoiceGateTest {
         let levelAlone = run(.level, ref, mix, models: models, embedder: embedder)
         let levelWith = run(.level, withOthers, mix, models: models, embedder: embedder)
         check(levelAlone.output == levelWith.output && levelWith.vetoes == 0, "the Level gate's output is identical with colleagues")
+
+        // MARK: 1.7.0: TitaNet-small, sizes, speaking styles, histogram
+
+        check(embedder.dim == SpeakerModelSpec.current.dim && embedder.dim == 192, "the voice matcher gives 192 numbers per voice (\(embedder.dim))")
+        check(owner.model == SpeakerModelSpec.current.id && owner.embedding.count == 192, "his profile is a TitaNet-small profile")
+        // A 256-number (ResNet) profile: the speaker gate refuses to start (the loud "could not start").
+        var resnetRef = ref
+        resnetRef.voice?.embedding = (0..<256).map { Float(($0 % 7) - 3) / 10 }
+        let vad = models.appendingPathComponent("silero_vad.onnx")
+        check(VoiceGate(kind: .speaker, reference: resnetRef, detector: LiveSpeechDetector(model: vad), embedder: embedder) == nil,
+              "a 256-number profile makes the speaker gate nil (never a silent 'not him')")
+        check(VoiceGate(kind: .level, reference: resnetRef, detector: LiveSpeechDetector(model: vad), embedder: nil) != nil,
+              "the level gate doesn't use the profile: still starts")
+        // A colleague or a style of the wrong size is dropped (and logged), never compared as 0.
+        let badOther = OtherVoiceRef(id: "bad", embedding: [Float](repeating: 0.1, count: 256))
+        let badStyle = OwnerStyleRef(id: "bad", embedding: [Float](repeating: 0.1, count: 256))
+        var mixedRef = withOthers
+        mixedRef.others.append(badOther)
+        mixedRef.styles = [badStyle]
+        if let g = VoiceGate(kind: .speaker, reference: mixedRef, detector: LiveSpeechDetector(model: vad), embedder: embedder) {
+            check(g.reference.others.map(\.id) == ["c"] && g.reference.styles.isEmpty, "wrong-size colleague and style dropped at start")
+            g.setOthers([badOther] + others)
+            g.setStyles([badStyle])
+            check(g.reference.others.map(\.id) == ["c"] && g.reference.styles.isEmpty, "wrong-size colleague and style dropped when swapped in")
+        } else {
+            check(false, "the gate starts with its good colleague")
+        }
+        let mixedRun = run(.speaker, mixedRef, colTest, models: models, embedder: embedder)
+        check(mixedRun.output == colRejected.output, "a dropped wrong-size colleague or style changes nothing")
+
+        // Histogram and wins: every window is counted once; wins only for windows that counted as him.
+        check(meAlone.histogram.count == 100 && meAlone.wins.count == VoiceGate.maxOwnerStyles + 1, "fixed-size histogram (100) and win slots (main + 6)")
+        check(meAlone.histogram.reduce(0, +) == meAlone.windows, "every voice match window lands in the histogram (\(meAlone.windows))")
+        check(meAlone.wins[0] > 0 && meAlone.wins.dropFirst().allSatisfy { $0 == 0 }, "no styles: every win is the main training's")
+        check(meAlone.wins.reduce(0, +) <= meAlone.windows, "wins never exceed windows")
+        check(colRejected.wins.reduce(0, +) < colRejected.windows, "the colleague's vetoed windows aren't wins")
+
+        // A speaking style: "mumbled Fred" (low-passed at 700 Hz and 8 dB down).
+        func mumble(_ x: [Float]) -> [Float] { lowPass(lowPass(x, hz: 700), hz: 700).map { $0 * powf(10, -8 / 20) } }
+        let mumbleProfile = profile(mumble(ownerTrain))
+        let style = OwnerStyleRef(id: "mumbling", embedding: mumbleProfile.embedding)
+        print(String(format: "mumbled style: likeness to his training %.2f, to the colleague %.2f; quality %@ (median %.2f, low %.2f)",
+                     GateRules.likeness(mumbleProfile.embedding, owner.embedding), GateRules.likeness(mumbleProfile.embedding, colleague.embedding),
+                     mumbleProfile.quality.rawValue, mumbleProfile.matchMedian, mumbleProfile.matchLow))
+        let mumbleUse = GateRules.styleUse(
+            style: .init(id: "mumbling", embedding: mumbleProfile.embedding, windows: mumbleProfile.checkEmbeddings,
+                         windowSimilarities: mumbleProfile.checkSimilarities),
+            main: ownerVoice,
+            usableColleagues: [.init(id: "c", embedding: colleague.embedding, poorQuality: false,
+                                     windows: colleague.checkEmbeddings, windowSimilarities: colleague.checkSimilarities)],
+            threshold: owner.threshold)
+        check(mumbleUse == .usable, "the mumbled style passes its guards against the colleague (\(mumbleUse))")
+        var styled = ref
+        styled.styles = [style]
+        var styledWith = withOthers
+        styledWith.styles = [style]
+        let meMumbled = mumble(me)
+        let mumAlone = run(.speaker, ref, meMumbled, models: models, embedder: embedder)
+        let mumStyled = run(.speaker, styled, meMumbled, models: models, embedder: embedder)
+        let mumStyledWith = run(.speaker, styledWith, meMumbled, models: models, embedder: embedder)
+        print(String(format: "mumbled owner file open: %.1f%% main only, %.1f%% with the style (%.1f%% with the colleague trained too); style won %d of %d windows",
+                     mumAlone.open * 100, mumStyled.open * 100, mumStyledWith.open * 100, mumStyled.wins[1], mumStyled.windows))
+        check(mumStyled.open > mumAlone.open + 0.01, "the mumbled style lets more of his mumbled speech through")
+        check(mumStyled.wins[1] > 0, "the style slot wins windows")
+        let colStyled = run(.speaker, styled, colTest, models: models, embedder: embedder)
+        let colStyledWith = run(.speaker, styledWith, colTest, models: models, embedder: embedder)
+        print(String(format: "colleague file open with the style: %.1f%% (untrained; %.1f%% without the style), %.1f%% trained (%.1f%% without)",
+                     colStyled.open * 100, colAlone.open * 100, colStyledWith.open * 100, colRejected.open * 100))
+        check(colStyled.open <= colAlone.open + 0.005, "the colleague leaks no more with the style (untrained), within 0.5 points")
+        check(colStyledWith.open <= colRejected.open + 0.005, "the colleague leaks no more with the style (trained), within 0.5 points")
+        let meStyled = run(.speaker, styled, me, models: models, embedder: embedder)
+        check(meStyled.open >= meAlone.open - 0.005, "his normal speech keeps what it kept without the style")
+
+        // setStyles in place equals a rebuilt gate; styles swapped out equal never having them.
+        let swappedStyle = run(.speaker, ref, meMumbled, models: models, embedder: embedder, swapStyles: [style])
+        check(swappedStyle.output == mumStyled.output, "a style swapped in place gives the same output as a rebuilt gate")
+        let swappedStyleOut = run(.speaker, styled, me, models: models, embedder: embedder, swapStyles: [])
+        check(swappedStyleOut.output == meAlone.output, "styles swapped out to none: identical to never having them (1.4.2 bytes)")
 
         if failures > 0 {
             print("voice_gate_test: \(failures) failure(s)")

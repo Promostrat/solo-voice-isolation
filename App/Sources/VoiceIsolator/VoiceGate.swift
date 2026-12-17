@@ -108,6 +108,12 @@ final class VoiceGate {
     /// The detector only reports speech after ~0.1 s plus one 32 ms window; when it does,
     /// this much earlier audio is marked as speech too.
     static let detectorLeadMs = 150
+    /// Speaking styles the gate compares against at most (1.7.0): the six kinds. Their win
+    /// counts have one fixed slot each after his main training's.
+    static let maxOwnerStyles = 6
+    /// Bins of the session's voice match histogram: his score 0.00 to 0.99 in steps of 0.01
+    /// (below 0 counts in the first bin, 0.99 and above in the last).
+    static let histogramBins = 100
 
     /// What the gate knows about his voice on one mic, from his training recording.
     struct Reference {
@@ -119,6 +125,10 @@ final class VoiceGate {
         /// Other voices to reject on this mic (1.5.0), already checked against his voice
         /// (`GateRules.usableOtherVoices`). Empty: the speaker gate behaves exactly as in 1.4.2.
         var others: [OtherVoiceRef] = []
+        /// His speaking styles on this mic (1.7.0), already checked by `GateRules.styleUse`. His
+        /// score per window is the best of his main training and these (`GateRules.ownerScore`),
+        /// against his main training's threshold. Empty: exactly as without styles.
+        var styles: [OwnerStyleRef] = []
     }
 
     /// His typical speech level (median short-term level of the speech in the training
@@ -202,6 +212,8 @@ final class VoiceGate {
     /// Similarities to the other voices, one slot each, reused every window (no allocation on
     /// the processing thread).
     private var otherSims: [Float] = []
+    /// His similarities: slot 0 his main training, then one per style, reused every window.
+    private var ownerSims: [Float] = [0]
     private var lastEmbedFrame = Int.min / 2
 
     // Output side.
@@ -227,13 +239,34 @@ final class VoiceGate {
     /// (to confirm they add no latency).
     private(set) var otherCompareNanos: UInt64 = 0
     private(set) var otherCompareWindows = 0
+    /// The same for the style comparisons (1.7.0).
+    private(set) var styleCompareNanos: UInt64 = 0
+    private(set) var styleCompareWindows = 0
+    /// Every voice match window's score (his best over main training and styles), in
+    /// `histogramBins` fixed bins, and per profile slot (main training, then each style slot) the
+    /// windows it won that counted as him. Fixed size from the start: counted in place, nothing
+    /// is allocated on the processing thread.
+    private(set) var matchHistogram = [Int](repeating: 0, count: VoiceGate.histogramBins)
+    private(set) var styleWins = [Int](repeating: 0, count: VoiceGate.maxOwnerStyles + 1)
 
     /// nil if the gate can't work: the speaker gate needs the detector, the embedder and an
-    /// embedding of his voice. The level gate works without the detector (level only).
+    /// embedding of his voice of the embedder's size (1.7.0: a profile from another voice matcher
+    /// would score every window 0, muting him without saying so; refusing gives the loud "could
+    /// not start" instead). The level gate works without the detector (level only). Colleagues
+    /// and styles of another size are dropped (logged).
     init?(kind: Kind, reference: Reference, detector: LiveSpeechDetector?, embedder: SpeakerEmbedder?) {
         if kind == .speaker, detector == nil || embedder == nil || reference.voice == nil { return nil }
+        if kind == .speaker, let embedder, let voice = reference.voice, voice.embedding.count != embedder.dim {
+            Diag.error("voice gate refused: the voice training's profile has \(voice.embedding.count) values, the voice matcher gives \(embedder.dim)")
+            return nil
+        }
         guard let rs = StreamResampler(from: Double(Self.rate), to: Double(LiveSpeechDetector.sampleRate)) else { return nil }
         self.kind = kind
+        var reference = reference
+        if let size = reference.voice?.embedding.count {
+            reference.others = Self.sameSize(reference.others, size, "other voice", \.embedding)
+            reference.styles = Array(Self.sameSize(reference.styles, size, "speaking style", \.embedding).prefix(Self.maxOwnerStyles))
+        }
         self.reference = reference
         self.detector = detector
         self.embedder = kind == .speaker ? embedder : nil
@@ -242,6 +275,7 @@ final class VoiceGate {
         closeDB = openDB - Self.levelHysteresisDB
         speakerThreshold = reference.voice?.threshold ?? 1
         otherSims = [Float](repeating: 0, count: reference.others.count)
+        ownerSims = [Float](repeating: 0, count: reference.styles.count + 1)
         ringSize = aheadFrames + holdFrames + leadFrames + 4
         speech = [Bool](repeating: false, count: ringSize)
         loud = speech
@@ -437,7 +471,20 @@ final class VoiceGate {
         let window = min(LiveSpeechDetector.sampleRate * Self.embedWindowMs / 1000, (runFrames + 10) * perFrame, history16.count)
         guard window > 0, let e = embedder.embedding(history16.suffix(window)) else { return }
         embeddingsRun += 1
-        let sim = SpeakerEmbedder.cosine(e, ref)
+        // His score: his main training, or the best of it and his styles (1.7.0). With no styles
+        // exactly the main training's similarity, as before.
+        var sim = SpeakerEmbedder.cosine(e, ref)
+        var winner = 0
+        let styles = reference.styles
+        if !styles.isEmpty {
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            ownerSims[0] = sim
+            for i in styles.indices { ownerSims[i + 1] = SpeakerEmbedder.cosine(e, styles[i].embedding) }
+            (sim, winner) = GateRules.ownerScore(ownerSims)
+            styleCompareNanos += DispatchTime.now().uptimeNanoseconds - t0
+            styleCompareWindows += 1
+        }
+        matchHistogram[Self.histogramBin(sim)] += 1
         similarities.append(sim)
         currentSimilarity = sim
         // Him or not, window by window (GateRules.step: with no other voices exactly 1.4.2;
@@ -456,6 +503,7 @@ final class VoiceGate {
             if step.decision.vetoed { otherVetoes += 1 }
         }
         currentCloserTo = step.decision.closerTo.map { others[$0].id }
+        if step.decision.isHim, winner >= 0, winner < styleWins.count { styleWins[winner] += 1 }
         let oldest = max(runStart, framesDone - ringSize)
         switch step.action {
         case .openLookAhead:
@@ -475,9 +523,41 @@ final class VoiceGate {
     /// Swaps the other voices without rebuilding the gate (review M5): the current stretch, the
     /// look-ahead and the voice filter carry on. Called by the processing thread between blocks.
     func setOthers(_ others: [OtherVoiceRef]) {
-        reference.others = others
-        otherSims = [Float](repeating: 0, count: others.count)
+        reference.others = reference.voice.map { Self.sameSize(others, $0.embedding.count, "other voice", \.embedding) } ?? others
+        otherSims = [Float](repeating: 0, count: reference.others.count)
         currentCloserTo = nil
+    }
+
+    /// Swaps his speaking styles without rebuilding the gate (1.7.0, like `setOthers`): a style
+    /// finishing its check mid-session carries on the current stretch. Called by the processing
+    /// thread between blocks. Styles of another size are dropped (logged); at most `maxOwnerStyles`.
+    func setStyles(_ styles: [OwnerStyleRef]) {
+        let kept = reference.voice.map { Self.sameSize(styles, $0.embedding.count, "speaking style", \.embedding) } ?? styles
+        reference.styles = Array(kept.prefix(Self.maxOwnerStyles))
+        ownerSims = [Float](repeating: 0, count: reference.styles.count + 1)
+    }
+
+    /// The histogram bin of a score: 0.00 to 0.99 in steps of 0.01, clamped; a score that isn't
+    /// a number (a broken model output) counts in the first bin rather than trapping.
+    static func histogramBin(_ score: Float) -> Int {
+        guard score.isFinite else { return 0 }
+        return Int(min(Float(histogramBins - 1), max(0, (score * Float(histogramBins)).rounded(.down))))
+    }
+
+    /// Adds this gate's histogram and win counts into the caller's fixed-size arrays (the
+    /// processing thread's session totals), in place: nothing is copied or allocated.
+    func addMatchTallies(histogram: inout [Int], wins: inout [Int]) {
+        for i in 0..<min(histogram.count, matchHistogram.count) { histogram[i] += matchHistogram[i] }
+        for i in 0..<min(wins.count, styleWins.count) { wins[i] += styleWins[i] }
+    }
+
+    /// Those of `size` values; any other is dropped and logged (count only, never an id or label).
+    private static func sameSize<T>(_ items: [T], _ size: Int, _ what: String, _ embedding: KeyPath<T, [Float]>) -> [T] {
+        let kept = items.filter { $0[keyPath: embedding].count == size }
+        if kept.count < items.count {
+            Diag.error("voice gate: \(items.count - kept.count) \(what) profile(s) of another size than the voice training dropped")
+        }
+        return kept
     }
 
     // MARK: Helpers
