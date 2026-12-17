@@ -54,3 +54,12 @@ Triage at the next milestone. Not in the build queue unless Caleb says "now".
   as evidence it's him; (3) voice match weighed over the whole sentence, not each half-second;
   (4) two or three other speaker models against the current one. Clips recorded with
   `tools/record-voice-tests.command`.
+  **Results (17 Dec 2026, offline, shipped gate code reproduced exactly; 6 clips, 2 colleagues held out):** his speech
+  let through 69.9% today (normal 98, mumble 30, chewing 50, tired 78, drinking 92, bursts 76); colleague leak 1.3%.
+  (1) styles, closest match: 92.7% unseen, leak unchanged. (2) loudness +0.10: 89.3%, safe only if colleagues stay
+  well below his level (+0.15 leaks 6.5% with colleagues 6 dB louder): hold. (3) phrase weighing: worse (65%) or
+  doubles reply leak (23% to 47%): drop. (4) TitaNet-small: 89.7%, same leak, ~1/4 CPU; others no better.
+  TitaNet-small + styles: about 93-99%, leak 1.3-2.1% (5.2% with colleagues 6 dB louder), reply leak 23% to ~30%.
+  Switching model means retraining every voice and retuning thresholds. Today's clips were slightly muffled (shirt
+  collar: -2 to -3.6 dB above 4 kHz), but style is the larger cost. Solo adds no gain anywhere; full-scale peaks
+  come from the mic gain. Scripts/results: session scratchpad `voice-robustness/` (not kept in the repo).
