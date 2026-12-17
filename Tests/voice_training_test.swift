@@ -46,7 +46,10 @@ enum VoiceTrainingTest {
         try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let files = VoiceSampleFiles(directory: dir)
+        // The app passes VoiceProfileStore.url(key:kind:); the same path here.
+        let files = VoiceSampleFiles(directory: dir, profileURL: {
+            SpeakerModelSpec.current.profileDirectory(in: dir).appendingPathComponent("voice-profile-\($0).json")
+        })
         let micA = "render-wireless", micB = "render-builtin"
         let a = sample(0.1), b = sample(0.2), oldA = sample(0.3)
         let keyA = OtherVoices.sampleKey(a), keyB = OtherVoices.sampleKey(b), keyOld = OtherVoices.sampleKey(oldA)
@@ -78,10 +81,12 @@ enum VoiceTrainingTest {
         write(Data("x".utf8), dir.appendingPathComponent("diagnostics.log"))
 
         check(files.load(micUID: micA) == a, "loads mic A's sample")
+        check(files.sampleKey(micUID: micA) == keyA && files.sampleKey(micUID: "never-trained") == nil,
+              "the recording's key, read once")
         let before = listing(dir)
 
-        // Delete mic A's main training.
-        let removed = files.delete(micUID: micA)
+        // Delete mic A's main training (the app passes the key it already read).
+        let removed = files.delete(micUID: micA, key: keyA)
         check(removed == keyA, "returns the removed training's key: \(String(describing: removed))")
         let after = listing(dir)
         let gone = Set(before).subtracting(after)
@@ -128,6 +133,18 @@ enum VoiceTrainingTest {
         check(trainedActive.map(\.uid) == ["a1"] && trainedActive[0].trained, "trained mic in use listed once")
         let noMic = VoiceTrainingMics.list(trained: [:], active: (uid: "", name: ""), connected: [], hasStyles: { _ in true })
         check(noMic.isEmpty, "no mic in use and none trained: empty")
+
+        // What deleting a mic's training does to the app (AppController.deleteVoiceSample).
+        let other = VoiceTrainingDelete.effects(deleted: "t1", active: "a1", remainingTrained: 1)
+        check(!other.clearActive && !other.turnOff, "deleting another mic leaves the mic in use and Only my voice alone: \(other)")
+        let inUse = VoiceTrainingDelete.effects(deleted: "a1", active: "a1", remainingTrained: 1)
+        check(inUse.clearActive && !inUse.turnOff, "deleting the mic in use clears its sample; another stays trained: \(inUse)")
+        let last = VoiceTrainingDelete.effects(deleted: "a1", active: "a1", remainingTrained: 0)
+        check(last.clearActive && last.turnOff, "deleting the last training turns Only my voice off: \(last)")
+        let lastElsewhere = VoiceTrainingDelete.effects(deleted: "t1", active: "a1", remainingTrained: 0)
+        check(!lastElsewhere.clearActive && lastElsewhere.turnOff, "last training on another mic: off, mic in use untouched")
+        check(VoiceTrainingDelete.isLast("a1", trained: ["a1"]) && !VoiceTrainingDelete.isLast("a1", trained: ["a1", "t1"])
+              && !VoiceTrainingDelete.isLast("a1", trained: ["t1"]), "the last trained mic")
 
         if failures == 0 { print("voice_training_test: all passed") } else { print("voice_training_test: \(failures) failed"); exit(1) }
     }

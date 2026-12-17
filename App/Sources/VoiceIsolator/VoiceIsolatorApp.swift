@@ -648,6 +648,7 @@ struct VoiceTrainingSection<M: SoloModel>: View {
                     SettingsLabel(mic.name, "mic").bold()
                     MainTrainingPart(micName: mic.name, trained: mic.trained, check: c.voiceChecks[uid],
                                      canRecord: uid == c.activeInputUID, busy: c.isRecording,
+                                     last: VoiceTrainingDelete.isLast(uid, trained: Set(c.voiceSamples.keys)),
                                      confirmingDelete: Binding(
                                          get: { confirmingDeleteUID == uid },
                                          set: { confirmingDeleteUID = $0 ? uid : nil }),
@@ -691,6 +692,13 @@ struct VoiceTrainingSection<M: SoloModel>: View {
 
 struct EnrollmentView<M: SoloModel>: View {
     @ObservedObject var c: M
+    /// The delete question for this mic's training shows (in the window, 1.7.1).
+    @State private var confirmingDelete: Bool
+
+    init(c: M, confirmingDelete: Bool = false) {
+        self.c = c
+        _confirmingDelete = State(initialValue: confirmingDelete)
+    }
 
     private let script = """
     Read this out loud in your normal voice, as if you were dictating or on a call. \
@@ -831,9 +839,18 @@ struct EnrollmentView<M: SoloModel>: View {
                 VoiceCheckView(check: c.voiceChecks[c.activeInputUID])
             }
 
+            if c.hasVoiceSample && !c.isRecording && confirmingDelete {
+                DeleteTrainingConfirmation(micName: c.activeInputName,
+                                           last: VoiceTrainingDelete.isLast(c.activeInputUID, trained: Set(c.voiceSamples.keys)),
+                                           busy: c.isRecording,
+                                           cancel: { confirmingDelete = false },
+                                           confirm: { confirmingDelete = false; c.deleteVoiceSample(micUID: c.activeInputUID) })
+            }
+
             HStack {
                 if c.hasVoiceSample && !c.isRecording {
-                    Button("Delete training for this mic", role: .destructive) { c.deleteVoiceSample(micUID: c.activeInputUID) }
+                    Button("Delete training for this mic", role: .destructive) { confirmingDelete = true }
+                        .disabled(confirmingDelete)
                 }
                 Spacer()
                 if c.isRecording {
@@ -948,6 +965,8 @@ struct MainTrainingPart: View {
     let canRecord: Bool
     /// A recording is under way: nothing changes meanwhile.
     let busy: Bool
+    /// No other mic is trained (deleting turns Only my voice off).
+    let last: Bool
     @Binding var confirmingDelete: Bool
     let train: () -> Void
     let delete: () -> Void
@@ -979,31 +998,39 @@ struct MainTrainingPart: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if trained && confirmingDelete {
-                confirmation
+                DeleteTrainingConfirmation(micName: micName, last: last, busy: busy,
+                                           cancel: { confirmingDelete = false },
+                                           confirm: { confirmingDelete = false; delete() })
             }
         }
     }
+}
 
-    /// In the window, not a modal alert: nothing blocks while it shows.
-    private var confirmation: some View {
+/// The question before deleting a mic's main training, in the window, not a modal alert: nothing
+/// blocks while it shows (Settings and the training window, 1.7.1).
+struct DeleteTrainingConfirmation: View {
+    let micName: String
+    let last: Bool
+    let busy: Bool
+    let cancel: () -> Void
+    let confirm: () -> Void
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(SoloText.deleteMainTrainingQuestion(micName: micName))
                 .font(.callout).bold()
                 .fixedSize(horizontal: false, vertical: true)
-            Text(SoloText.deleteMainTrainingEffect)
+            Text(SoloText.deleteMainTrainingEffect(last: last))
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("Cancel") { confirmingDelete = false }
+                Button("Cancel", action: cancel)
                     .controlSize(.small)
                     .keyboardShortcut(.cancelAction)
-                Button(SoloText.deleteMainTrainingConfirm, role: .destructive) {
-                    confirmingDelete = false
-                    delete()
-                }
-                .controlSize(.small)
-                .disabled(busy)
+                Button(SoloText.deleteMainTrainingConfirm, role: .destructive, action: confirm)
+                    .controlSize(.small)
+                    .disabled(busy)
             }
         }
         .padding(10)

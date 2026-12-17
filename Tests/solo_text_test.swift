@@ -123,10 +123,14 @@ enum SoloTextTest {
         check(SoloText.retrainButton == "Retrain…" && SoloText.trainButton == "Train…", "item buttons")
         check(SoloText.deleteMainTrainingQuestion(micName: "Wireless microphone")
               == "Delete your voice training on Wireless microphone?", "delete question names the mic")
-        check(SoloText.deleteMainTrainingEffect.contains("Only my voice stops removing other voices on this mic until you train it again")
-              && SoloText.deleteMainTrainingEffect.contains("speaking styles on this mic are kept")
-              && SoloText.deleteMainTrainingEffect.contains("not used until then"),
-              "delete says what happens: \(SoloText.deleteMainTrainingEffect)")
+        let effect = SoloText.deleteMainTrainingEffect(last: false)
+        check(effect.contains("Only my voice stops removing other voices on this mic until you train it again")
+              && effect.contains("speaking styles on this mic are kept")
+              && effect.contains("not used until then") && !effect.contains("turns off"),
+              "delete says what happens: \(effect)")
+        let lastEffect = SoloText.deleteMainTrainingEffect(last: true)
+        check(lastEffect.hasPrefix(effect) && lastEffect.hasSuffix(" Only my voice turns off until you train again."),
+              "the last training also says Only my voice turns off: \(lastEffect)")
         check(SoloText.trainAgainInSettings.contains(SoloText.voiceTrainingPlace), "warnings point to Settings")
 
         // Review wording (chunk 2 review, item 4).

@@ -115,8 +115,12 @@ enum SoloText {
 
     /// The in-window confirmation before deleting a mic's main training.
     static func deleteMainTrainingQuestion(micName: String) -> String { "Delete your voice training on \(micName)?" }
-    static let deleteMainTrainingEffect = "Only my voice stops removing other voices on this mic until you train it again. "
-        + "Your speaking styles on this mic are kept, but not used until then."
+    /// `last`: no other mic is trained, so Only my voice also turns off.
+    static func deleteMainTrainingEffect(last: Bool) -> String {
+        "Only my voice stops removing other voices on this mic until you train it again. "
+            + "Your speaking styles on this mic are kept, but not used until then."
+            + (last ? " Only my voice turns off until you train again." : "")
+    }
     static let deleteMainTrainingConfirm = "Delete training"
 
     /// Ends a warning that his training needs recording again.

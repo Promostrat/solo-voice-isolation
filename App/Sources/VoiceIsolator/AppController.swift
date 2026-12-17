@@ -1003,11 +1003,12 @@ final class AppController: ObservableObject {
         voiceSamples = VoiceSampleStore.all()
         voiceChecks[uid] = nil
         trainingKeys[uid] = nil
-        if uid == activeInputUID {
+        let effects = VoiceTrainingDelete.effects(deleted: uid, active: activeInputUID, remainingTrained: voiceSamples.count)
+        if effects.clearActive {
             voiceSample = nil
             pipeline.processor?.update(voiceSample: nil)
         }
-        if voiceSamples.isEmpty { onlyMyVoice = false }
+        if effects.turnOff { onlyMyVoice = false }
         pushOtherVoices()
         pushOptions()
     }
@@ -2088,7 +2089,9 @@ enum VoiceSampleStore {
     private static var legacyURL: URL { dir.appendingPathComponent("voice-sample-48k.f32") }
 
     /// The files of one mic's training (1.7.1: the one place that names and removes them).
-    private static var files: VoiceSampleFiles { VoiceSampleFiles(directory: dir) }
+    private static var files: VoiceSampleFiles {
+        VoiceSampleFiles(directory: dir, profileURL: { VoiceProfileStore.url(key: $0, kind: .owner) })
+    }
 
     /// Stable file name per mic UID (FNV-1a 64), so the UID itself isn't a path.
     static func url(micUID: String) -> URL { files.sampleURL(micUID: micUID) }
@@ -2123,9 +2126,11 @@ enum VoiceSampleStore {
     /// Removes one mic's training (its recording, that recording's profile and its orphaned 1.6.x
     /// profile; never another mic's files, his styles or colleagues), and its entry in the list.
     static func delete(micUID: String) {
-        // A profile build still running for it must not write afterwards (as on a retrain).
-        if let old = load(micUID: micUID) { VoiceProfileStore.forget(old) }
-        files.delete(micUID: micUID)
+        // Read and hashed once. A profile build still running for it must not write afterwards
+        // (as on a retrain), so it's forgotten before the files go.
+        let key = files.sampleKey(micUID: micUID)
+        if let key { VoiceProfileStore.forget(key: key, kind: .owner) }
+        files.delete(micUID: micUID, key: key)
         var index = all()
         index[micUID] = nil
         writeIndex(index)

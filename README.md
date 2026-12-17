@@ -112,8 +112,9 @@ changes, so pick **Solo Microphone (Isolated)** again in Raycast and your call a
 - **Voice training** (this fork 1.7.1+): under each mic, **My voice (main training)** first, with
   how well it recognises you ("Recognises you: fair (0.61 typical, 0.47 low)", "Counts as you
   from a voice match of 0.37"), **Retrain…** (on the mic in use) and **Delete**. Delete asks in
-  the window first: Only my voice stops removing other voices on that mic until you train it
-  again, and your speaking styles there are kept but not used until then. It removes that mic's
+  the window first (so does the training window's delete): Only my voice stops removing other
+  voices on that mic until you train it again, and your speaking styles there are kept but not
+  used until then; deleting the last trained mic turns Only my voice off. It removes that mic's
   recording and its voice profiles only. A mic in use without training shows **My voice: not
   trained** with **Train…**. The panel's Only my voice menu holds only the ways it works and Off;
   on a mic not trained yet the row shows **Train my voice…** instead.

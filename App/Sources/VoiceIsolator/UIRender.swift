@@ -52,6 +52,13 @@ enum UIRender {
             guard write(enrollment, dark: dark, background: .window, to: out.appendingPathComponent("enrollment-\(suffix).png")) else {
                 return fail("couldn't render enrollment", 70)
             }
+            // The training window's delete question for his training (1.7.1; his only trained mic).
+            let confirm = EnrollmentView(c: Fixtures.listening(version: version), confirmingDelete: true)
+            guard write(confirm, dark: dark, background: .window,
+                        to: out.appendingPathComponent("enrollment-delete-confirm-\(suffix).png")) else {
+                return fail("couldn't render enrollment-delete-confirm", 70)
+            }
+            written += 1
             // The training window on each of its speaking-style states (1.7.0).
             for (name, model) in Fixtures.styleEnrollments(version: version) {
                 guard write(EnrollmentView(c: model), dark: dark, background: .window,
@@ -443,8 +450,12 @@ enum Fixtures {
         // window, and a mic whose training was deleted with its styles kept but unused.
         let confirm = listening(version: version)
         confirm.confirmingDeleteUID = "render-wireless"
+        // Not the last trained mic: the question without "Only my voice turns off".
+        let confirmOther = unplugged(version: version)
+        confirmOther.confirmingDeleteUID = "render-wireless"
         return [("settings", listening(version: version)), ("settings-problem", p),
-                ("settings-delete-confirm", confirm), ("settings-training-deleted", trainingDeleted(version: version))]
+                ("settings-delete-confirm", confirm), ("settings-delete-confirm-other-mic-trained", confirmOther),
+                ("settings-training-deleted", trainingDeleted(version: version))]
     }
 
     /// His only training (the wireless mic, in use) just deleted in Settings (1.7.1): Only my voice

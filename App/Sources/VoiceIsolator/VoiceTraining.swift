@@ -9,8 +9,11 @@ import Foundation
 /// profile of that same recording at the top level, kept for a rollback while the recording exists.
 struct VoiceSampleFiles {
     let directory: URL
+    /// A recording's profile for the current voice matcher, by its key: the app passes
+    /// `VoiceProfileStore.url(key:kind:)` (one place names it), a test its own folder's.
+    let profileURL: (String) -> URL
     static let samplePrefix = "voice-sample-48k-"
-    /// Same as `VoiceProfileStore.Kind.owner` (the test checks the two agree).
+    /// Same as `VoiceProfileStore.Kind.owner` (the test checks the two agree): the 1.6.x profile's name.
     static let profilePrefix = "voice-profile-"
     /// A shorter file can't be a training.
     static let minSamples = 48000 * 3
@@ -21,9 +24,7 @@ struct VoiceSampleFiles {
     }
 
     /// Its profile for the current voice matcher.
-    func profileURL(sampleKey: String) -> URL {
-        SpeakerModelSpec.current.profileDirectory(in: directory).appendingPathComponent("\(Self.profilePrefix)\(sampleKey).json")
-    }
+    func profileURL(sampleKey: String) -> URL { profileURL(sampleKey) }
 
     /// Its 1.6.x profile at the top level. Never read; removed only with its recording (then an orphan).
     func legacyProfileURL(sampleKey: String) -> URL {
@@ -35,14 +36,21 @@ struct VoiceSampleFiles {
         return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
     }
 
+    /// The key of the mic's recording (read and hashed once), nil if there's none readable.
+    func sampleKey(micUID: String) -> String? { load(micUID: micUID).map(OtherVoices.sampleKey) }
+
     /// Removes one mic's main training: its recording, that recording's profile in the voice
     /// matcher's folder and its orphaned 1.6.x profile at the top level. Nothing else: other mics,
     /// other recordings' 1.6.x profiles, speaking styles and colleagues stay. Returns the removed
-    /// recording's key (so the caller can stop a profile build still running for it), or nil if
-    /// there was no readable recording (an unreadable file is still removed).
+    /// recording's key, or nil if there was no readable recording (an unreadable file is still
+    /// removed).
     @discardableResult
-    func delete(micUID: String) -> String? {
-        let key = load(micUID: micUID).map(OtherVoices.sampleKey)
+    func delete(micUID: String) -> String? { delete(micUID: micUID, key: sampleKey(micUID: micUID)) }
+
+    /// The same, with the key the caller already read (`sampleKey`), so the ~6 MB recording isn't
+    /// read and hashed twice.
+    @discardableResult
+    func delete(micUID: String, key: String?) -> String? {
         if let key {
             try? FileManager.default.removeItem(at: profileURL(sampleKey: key))
             try? FileManager.default.removeItem(at: legacyProfileURL(sampleKey: key))
@@ -50,6 +58,18 @@ struct VoiceSampleFiles {
         try? FileManager.default.removeItem(at: sampleURL(micUID: micUID))
         return key
     }
+}
+
+/// What deleting one mic's main training does to the app (`AppController.deleteVoiceSample`):
+/// the mic in use loses its sample only if it's the one deleted; Only my voice turns off only when
+/// no mic is trained any more (as the training window's delete always did).
+enum VoiceTrainingDelete {
+    static func effects(deleted: String, active: String, remainingTrained: Int) -> (clearActive: Bool, turnOff: Bool) {
+        (clearActive: deleted == active, turnOff: remainingTrained == 0)
+    }
+
+    /// Deleting this mic's training leaves none (the confirmation then also says Only my voice turns off).
+    static func isLast(_ uid: String, trained: Set<String>) -> Bool { trained == [uid] }
 }
 
 /// The mics Settings > Voice training shows, each with its main training item: every trained mic,
