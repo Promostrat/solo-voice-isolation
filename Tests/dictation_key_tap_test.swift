@@ -6,7 +6,7 @@
 //   swiftc -parse-as-library App/Sources/VoiceIsolator/DictationKey.swift \
 //     App/Sources/VoiceIsolator/DictationKeyTap.swift Tests/dictation_key_tap_test.swift \
 //     -o /tmp/dictation_key_tap_test && /tmp/dictation_key_tap_test
-// Takes about 20 s (it waits out the 2 s cap, the 1.5 s check and short watch windows).
+// Takes about 25 s (it waits out the 2 s cap, the 1.5 s check and short watch windows).
 import CoreGraphics
 import Foundation
 
@@ -124,6 +124,7 @@ enum DictationKeyTapTest {
         verificationAndEcho()
         slowRaycast()
         pressDuringWatch()
+        unknownDuringWatch()
         rearm()
         escape()
         cannotPost()
@@ -293,7 +294,11 @@ enum DictationKeyTapTest {
         check(f.snapshot().posted.count == 2 && waited >= 1.95 && waited < 2.3, "sent at the 2 s cap: \(waited) s")
         check(f.snapshot().logs.contains { $0.hasSuffix("(cap reached)") }, "cap logged")
         _ = passes(tap, key(f18, down: false))
-        usleep(400_000) // out of the echo window
+        // Raycast finishes (its indicator goes) and the capped stop's watch ends: a press while it
+        // is still up would pass straight through (review I1), not start the hold below.
+        f.indicator = false
+        waitUntil(2) { tap.onTapThread { tap.pollingInterval } == .some(nil) }
+        f.indicator = true
         let before = f.snapshot().posted.count
         check(!passes(tap, key(f18, down: true)), "stop swallowed")
         f.target = DeliveryTarget(position: 1000, session: 4) // the hold's session is gone
@@ -382,8 +387,9 @@ enum DictationKeyTapTest {
         check(!passes(tap, key(f18, down: true)), "the next stop is held")
     }
 
-    /// 1.6.3: his own F18 while Raycast is still finishing ends the watch (logged); the press is
-    /// decided as usual (the indicator is up, so it's a stop, held).
+    /// 1.6.3 review I1: his own F18 while Raycast is still finishing passes straight through (with
+    /// its repeat and release; logged once), never held; the watch then never trips and ends when
+    /// the indicator goes away.
     static func pressDuringWatch() {
         let f = Fake()
         f.played = 1000
@@ -394,11 +400,42 @@ enum DictationKeyTapTest {
         waitUntil(1) { f.snapshot().posted.count >= 2 }
         waitUntil(2.5) { f.snapshot().logs.contains(StopCheck.stillFinishing.logLine!) }
         f.played = 0
-        check(!passes(tap, key(f18, down: true)), "his press while Raycast finishes: a stop, held")
-        check(f.snapshot().logs.contains("F18 pressed while Raycast was still finishing: stopped watching"), "logged")
-        check(!passes(tap, key(f18, down: false)), "its release swallowed")
-        usleep(1_700_000) // past the first watch's 3 s window; the new hold hits its cap meanwhile
-        check(f.snapshot().notResponding == 0, "the ended watch never trips")
+        let posted = f.snapshot().posted.count
+        check(passes(tap, key(f18, down: true)), "his press while Raycast finishes: passed straight through")
+        check(passes(tap, key(f18, down: true, repeating: true)), "its repeat passes")
+        check(passes(tap, key(f18, down: false)), "its release passes")
+        let line = "F18 pressed while Raycast was still finishing: passed straight through"
+        check(f.snapshot().logs.contains(line), "logged")
+        usleep(400_000)
+        check(passes(tap, key(f18, down: true)), "a second press passes too")
+        check(passes(tap, key(f18, down: false)), "and its release")
+        check(f.snapshot().logs.filter { $0 == line }.count == 1, "logged once per watch")
+        usleep(1_200_000) // past the 3 s window
+        check(f.snapshot().notResponding == 0, "his presses keep the watch from tripping")
+        check(f.snapshot().posted.count == posted, "nothing held or sent for his presses")
+        f.indicator = false
+        waitUntil(1.5) { f.snapshot().logs.contains { $0.hasPrefix("Raycast finished ") } }
+        check(tap.onTapThread { tap.pollingInterval } == .some(nil), "gone: watch over, not polling")
+        f.indicator = true
+        check(!passes(tap, key(f18, down: true)), "the next stop is held again")
+    }
+
+    /// Review M2: the indicator no longer known during a watch ends it, logged once.
+    static func unknownDuringWatch() {
+        let f = Fake()
+        f.played = 1000
+        let tap = started(f, watchWindow: 3)
+        defer { tap.stop() }
+        check(!passes(tap, key(f18, down: true)), "stop swallowed")
+        waitUntil(1) { f.snapshot().posted.count >= 2 }
+        waitUntil(2.5) { f.snapshot().logs.contains(StopCheck.stillFinishing.logLine!) }
+        f.indicator = nil
+        waitUntil(1.5) { f.snapshot().logs.contains { $0.hasPrefix("Raycast's indicator no longer known ") } }
+        let lines = f.snapshot().logs.filter { $0.hasPrefix("Raycast's indicator no longer known ") }
+        check(lines.count == 1 && lines[0].hasSuffix(" s after the held stop; stopped watching"), "logged once: \(lines)")
+        usleep(1_200_000)
+        check(f.snapshot().notResponding == 0, "never trips")
+        check(tap.onTapThread { tap.pollingInterval } == .some(nil), "not polling")
     }
 
     /// 1.6.3: a trip lasts only until the tap is replaced (the setting off and on).

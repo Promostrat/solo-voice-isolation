@@ -15,18 +15,27 @@ dictation lost its last words again.
 - **Watched, not judged at 1.5 s:** an indicator still up 1.5 s after the held stop is now
   watched once a second. Raycast responded if it goes away by itself within 60 s; only an
   indicator up for the whole 60 s switches the tail-saver off. Not known (no fresh sighting) still
-  never switches it off. Slow Raycast shows in the log: "F18 stop: Raycast still finishing after
-  1.5 s; watching", then "Raycast finished 8.5 s after the held stop".
-- **A press of his during the watch:** F18 pressed while Raycast is still finishing ends the
-  watch (logged: "F18 pressed while Raycast was still finishing: stopped watching") and is decided
-  as any press is (indicator up: a stop, held). Raycast's state is his again after his own press,
-  so the earlier stop can't be judged any more.
+  never switches it off; it ends the watch, logged so the window can be tuned ("Raycast's
+  indicator no longer known 12.0 s after the held stop; stopped watching"). Slow Raycast shows in
+  the log: "F18 stop: Raycast still finishing after 1.5 s; watching", then "Raycast finished 8.5 s
+  after the held stop".
+- **A press of his during the watch passes straight through** (review fix I1): while Raycast's
+  indicator is still up after a held stop, "indicator up" can't tell a stop from a new start, so
+  F18 pressed then is never held (its repeats and release pass too; logged once per watch: "F18
+  pressed while Raycast was still finishing: passed straight through"). The watch then can't
+  switch the tail-saver off and only follows the indicator until it goes away; every press until
+  then passes too. So if Raycast really ignores a held stop and he keeps pressing, his presses
+  reach it as they would without Solo, instead of each being held and lost; a press meant to
+  start a new dictation is never mistaken for a stop. If the indicator is already gone when he
+  presses, Raycast has finished: the watch ends and the press is decided as usual.
 - **Off and on retries:** turning the F18 setting off and on clears a "Raycast didn't respond"
   switch-off (before, only quitting Solo did); Settings says so.
 - Tests: `Tests/dictation_key_test.swift` (up at 1.5 s and gone at 8 s: no switch-off and the
   next stop is held; up the whole window: switches off once, at 60 s; not known: never; a press
-  ends the watch; off and on re-arms), `Tests/dictation_key_tap_test.swift` (the same on the tap's
-  own thread with short windows; the watch polls once a second, not every 5 ms).
+  while the indicator is up passes and the watch then never trips; the review's probe of a press
+  every 5 s for 180 s with the indicator always up: 1 held, 36 passed (was 37 held); off and on
+  re-arms), `Tests/dictation_key_tap_test.swift` (the same on the tap's own thread with short
+  windows, including the logged lines; the watch polls once a second, not every 5 ms).
 
 ## 1.6.2 (16 Dec 2026): the real mic closes again after an app-only install
 
