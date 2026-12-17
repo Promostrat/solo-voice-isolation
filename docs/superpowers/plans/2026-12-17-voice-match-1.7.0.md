@@ -152,6 +152,11 @@ Builders can't do these; the harness holds Caleb's audio. If the scratchpad has 
 
 Builders render the training window (each state) and the Settings section off-screen only, via `--render-ui` (new scenes in `UIRender.swift`, `Tests/solo_render_test.sh`). Nothing goes on screen. The visual-render-gate applies before merge.
 
+## 6b. Caleb's answers (17 Dec 2026)
+Q1 keep the panel row as is; Q2 "What to record" menu in the training window; Q5 Claude imports the six Desktop clips
+during the install (CLI flag + script); Q3 a styles list in Settings. Q4 all six (R7), Q6–Q8 defaults (not asked:
+no visible change beyond the existing wording, bands kept, live readout unchanged).
+
 ## 7. Rulings ledger (seeded)
 
 - R1: The new model's file name is `speaker-titanet-small.onnx`; no fallback to `speaker.onnx` anywhere.
