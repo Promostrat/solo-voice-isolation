@@ -8,24 +8,22 @@
 # Optional parameters:
 # @raycast.icon 🎙️
 # @raycast.packageName Dictation
-# @raycast.argument1 { "type": "text", "placeholder": "How many back (1 = latest)", "optional": true }
 # @raycast.description Transcribes Raycast's latest dictation recording locally with MacWhisper (Parakeet v3) and copies the text.
 
 # Backup for when Raycast's own transcription stalls or gives up. Raycast keeps every dictation's
 # audio in the folder below; this transcribes one on this Mac (nothing goes to the cloud: the model
 # is pinned to MacWhisper's local Parakeet v3, never its OpenAI options) and puts the text on the
-# clipboard. Source: solo-voice-isolation/tools/raycast/ (Caleb, 17 Dec 2026).
+# clipboard. Older recordings: open the DIR folder below (newest first by date).
+# Source: solo-voice-isolation/tools/raycast/ (Caleb, 17 Dec 2026).
 
 DIR="$HOME/Library/Application Support/com.raycast.macos/dictation-recordings"
 MW="/Applications/MacWhisper.app/Contents/MacOS/mw"
 MODEL="parakeet-pro:nvidia_parakeet-v3"   # local only; never an openai:* model
 
-N="${1:-1}"
-[[ "$N" == <1-> ]] || { echo "Give a number: 1 = latest, 2 = the one before…"; exit 1; }
 [[ -x "$MW" ]] || { echo "MacWhisper isn't installed (needs its mw tool)."; exit 1; }
 [[ -d "$DIR" ]] || { echo "Raycast's dictation recordings folder isn't there."; exit 1; }
 
-FILE=$(ls -t "$DIR"/*.wav 2>/dev/null | sed -n "${N}p")
+FILE=$(ls -t "$DIR"/*.wav 2>/dev/null | head -1)
 [[ -n "$FILE" ]] || { echo "No Raycast dictation recording found."; exit 1; }
 WHEN=$(stat -f '%Sm' -t '%H:%M' "$FILE")
 
