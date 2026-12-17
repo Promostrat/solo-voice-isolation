@@ -279,8 +279,8 @@ enum Fixtures {
         m.replayCollectedSeconds = 74
         m.replayMicName = "Wireless microphone"
         m.styleRows["render-wireless"] = styleRows([
-            .mumbling: .inUse, .chewing: .checking, .tired: .refused(.notYou(0.38)), .drinking: .refused(.givesCredit("v2", 0.04)),
-        ], labels: ["v2": "Colleague 2"])
+            .mumbling: .inUse, .chewing: .checking, .tired: .refused(.notYou(0.38)), .drinking: .refused(.givesCredit("v1", 0.04)),
+        ], labels: ["v1": "Colleague 1"])
         return m
     }
 
@@ -304,13 +304,14 @@ enum Fixtures {
             return m
         }
         return [
-            ("style-new", make(.chewing) { _ in }),
-            ("style-recording", make(.chewing) { m in m.isRecording = true; m.recordProgress = 0.4 }),
+            // Dictating isn't recorded on this mic: Start recording, no Delete.
+            ("style-new", make(.dictating) { _ in }),
+            ("style-recording", make(.dictating) { m in m.isRecording = true; m.recordProgress = 0.4 }),
             ("style-checking", make(.chewing) { m in
                 m.isCheckingStyle = true; m.enrollMessage = "Checking the recording (a few seconds)..." }),
             ("style-in-use", make(.mumbling) { m in m.enrollMessage = "Done. Mumbling is now used on Wireless microphone." }),
             ("style-refused", make(.drinking) { m in
-                m.enrollMessage = "Saved Drinking. Not used: too close to Colleague 2." }),
+                m.enrollMessage = "Saved Drinking. Not used: too close to Colleague 1." }),
             ("style-untrained", make(.tired) { m in
                 m.selectedInputUID = "render-builtin"; m.activeInputUID = "render-builtin"
                 m.activeInputName = "MacBook Pro Microphone" }),
@@ -329,6 +330,7 @@ enum Fixtures {
         m.dictationKeyState = .needsPermission
         m.lastF18Hold = nil
         m.activeOtherVoices = []
+        m.voiceStylesProblem = SoloText.stylesListUnreadable
         return m
     }
 

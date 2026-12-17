@@ -174,6 +174,48 @@ enum VoiceStylesTest {
         check(store.delete(micUID: "M", kind: .tired) == nil, "delete refused")
         check(fm.fileExists(atPath: store.sampleURL(micKey: a.saved.micKey, kind: .tired).path), "the recording is kept")
         check((try? String(contentsOf: store.indexURL, encoding: .utf8)) == "not json", "the list itself is left as it was")
+        forwardCompatibleList()
+        heldLock()
+    }
+
+    /// An entry this version doesn't know (a later version's kind, or extra fields) is kept as it
+    /// is, never makes the whole list unreadable (chunk 2 review, item 6).
+    static func forwardCompatibleList() {
+        let dir = tempDir("voice-styles-forward")
+        defer { try? fm.removeItem(at: dir) }
+        let store = VoiceStyleStore(directory: dir)
+        guard (try? store.save(sine(4, 0.01), micUID: "M", kind: .tired)) != nil else { check(false, "save"); return }
+        let unknown: [String: Any] = ["micKey": "0123456789abcdef", "kind": "shouting", "recordedAt": 0, "sampleKey": "abc-1", "future": "field"]
+        guard var list = (try? JSONSerialization.jsonObject(with: Data(contentsOf: store.indexURL))) as? [Any] else {
+            check(false, "the list is a JSON array"); return
+        }
+        list.append(unknown)
+        list.append("not an object")
+        check(fm.createFile(atPath: store.indexURL.path, contents: try! JSONSerialization.data(withJSONObject: list)), "write a list with unknown entries")
+        check(store.indexReadable, "a list with unknown entries is still readable")
+        check(store.all(micUID: "M").map(\.kind) == [.tired], "the known entry is listed")
+        check((try? store.save(sine(4, 0.02), micUID: "M", kind: .drinking)) != nil, "saving still works")
+        check(store.delete(micUID: "M", kind: .tired)?.kind == .tired, "deleting still works")
+        let after = ((try? JSONSerialization.jsonObject(with: Data(contentsOf: store.indexURL))) as? [Any]) ?? []
+        let kept = after.compactMap { $0 as? [String: Any] }.first { $0["kind"] as? String == "shouting" }
+        check(kept?["future"] as? String == "field" && kept?["sampleKey"] as? String == "abc-1", "the unknown entry is kept untouched")
+        check(after.contains { $0 as? String == "not an object" }, "even an entry that isn't an object is kept")
+        check(store.all(micUID: "M").map(\.kind) == [.drinking], "the list reads back")
+    }
+
+    /// Another writer holding the list's lock: a save waits, then refuses as busy (nothing written).
+    static func heldLock() {
+        let dir = tempDir("voice-styles-lock")
+        defer { try? fm.removeItem(at: dir) }
+        let store = VoiceStyleStore(directory: dir)
+        let fd = open(store.lockURL.path, O_RDWR | O_CREAT, 0o600)
+        guard fd >= 0, flock(fd, LOCK_EX) == 0 else { check(false, "hold the lock"); return }
+        defer { flock(fd, LOCK_UN); close(fd) }
+        do {
+            _ = try store.save(sine(4, 0.01), micUID: "M", kind: .tired)
+            check(false, "a save while the lock is held is refused")
+        } catch { check((error as? VoiceStyleStore.Failure) == .busy, "refused as busy") }
+        check(!fm.fileExists(atPath: store.indexURL.path), "nothing written while busy")
     }
 
     // MARK: Rollback probe: 1.6.3's own sweep removes none of 1.7.0's files

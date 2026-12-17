@@ -61,12 +61,27 @@ struct VoiceStyleStore {
         case busy
     }
 
-    /// The list as stored: empty when there is none yet; throws when it exists but can't be read.
-    func readIndex() throws -> [VoiceStyleInfo] {
-        guard FileManager.default.fileExists(atPath: indexURL.path) else { return [] }
+    /// The list as stored: empty when there is none yet; throws when it exists but isn't a list.
+    func readIndex() throws -> [VoiceStyleInfo] { try readEntries().known }
+
+    /// The list's entries, one by one: those this version reads, and the others (a later version's
+    /// kind, a damaged entry) kept exactly as they are so a rewrite never drops them. Only a file
+    /// that isn't a list at all is unreadable.
+    private func readEntries() throws -> (known: [VoiceStyleInfo], unknown: [Any]) {
+        guard FileManager.default.fileExists(atPath: indexURL.path) else { return ([], []) }
         guard let data = try? Data(contentsOf: indexURL),
-              let list = try? JSONDecoder().decode([VoiceStyleInfo].self, from: data) else { throw Failure.indexUnreadable }
-        return list
+              let items = (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) as? [Any]
+        else { throw Failure.indexUnreadable }
+        var known: [VoiceStyleInfo] = [], unknown: [Any] = []
+        for item in items {
+            if let one = try? JSONSerialization.data(withJSONObject: item, options: [.fragmentsAllowed]),
+               let info = try? JSONDecoder().decode(VoiceStyleInfo.self, from: one) {
+                known.append(info)
+            } else {
+                unknown.append(item)
+            }
+        }
+        return (known, unknown)
     }
 
     var indexReadable: Bool { (try? readIndex()) != nil }
@@ -105,7 +120,7 @@ struct VoiceStyleStore {
     func save(_ samples: [Float], micUID: String, kind: VoiceStyleKind) throws -> Saved {
         guard samples.count >= Self.minSamples else { throw Failure.tooShort }
         return try locked {
-            var list = try readIndex()
+            var (list, unknown) = try readEntries()
             let micKey = OtherVoiceStore.micKey(micUID)
             let old = list.first { $0.micKey == micKey && $0.kind == kind }
             let info = VoiceStyleInfo(micKey: micKey, kind: kind, recordedAt: Date(), sampleKey: OtherVoices.sampleKey(samples))
@@ -113,7 +128,7 @@ struct VoiceStyleStore {
             guard OtherVoiceStore.writeOwnerOnly(data, to: sampleURL(info)) else { throw Failure.writeFailed }
             list.removeAll { $0.micKey == micKey && $0.kind == kind }
             list.append(info)
-            guard writeIndex(list) else { throw Failure.writeFailed }
+            guard writeIndex(list, keeping: unknown) else { throw Failure.writeFailed }
             if let old, old.sampleKey != info.sampleKey {
                 try? FileManager.default.removeItem(at: profileURL(sampleKey: old.sampleKey))
             }
@@ -128,17 +143,21 @@ struct VoiceStyleStore {
     func delete(micUID: String, kind: VoiceStyleKind) -> VoiceStyleInfo? {
         let micKey = OtherVoiceStore.micKey(micUID)
         return try? locked { () -> VoiceStyleInfo? in
-            let list = try readIndex()
+            let (list, unknown) = try readEntries()
             guard let s = list.first(where: { $0.micKey == micKey && $0.kind == kind }) else { return nil }
-            guard writeIndex(list.filter { $0.id != s.id }) else { return nil }
+            guard writeIndex(list.filter { $0.id != s.id }, keeping: unknown) else { return nil }
             try? FileManager.default.removeItem(at: sampleURL(s))
             try? FileManager.default.removeItem(at: profileURL(sampleKey: s.sampleKey))
             return s
         }
     }
 
-    private func writeIndex(_ list: [VoiceStyleInfo]) -> Bool {
-        guard let data = try? JSONEncoder().encode(list) else { return false }
+    /// Writes the known entries and, after them, the unknown ones exactly as they were read.
+    private func writeIndex(_ list: [VoiceStyleInfo], keeping unknown: [Any]) -> Bool {
+        guard let encoded = try? JSONEncoder().encode(list),
+              let objects = (try? JSONSerialization.jsonObject(with: encoded)) as? [Any],
+              let data = try? JSONSerialization.data(withJSONObject: objects + unknown, options: [.fragmentsAllowed])
+        else { return false }
         return OtherVoiceStore.writeOwnerOnly(data, to: indexURL)
     }
 

@@ -115,6 +115,12 @@ enum SoloTextTest {
         check(SoloText.stylesInfo.contains("Retrain my voice") && SoloText.stylesInfo.contains("this Mac"),
               "the styles' i says where to record them and that they stay on this Mac")
 
+        // Review wording (chunk 2 review, item 4).
+        check(SoloText.recordMyVoiceFirst == "Record your own voice (My voice) on this mic first: styles are checked against it.",
+              "styles need his own training first")
+        check(SoloText.stylesNotUsedByMode("Level gate") == "Only the voice-match ways use these. You're on Level gate, so they aren't used right now.",
+              "styles off in a mode that doesn't use them")
+
         if failures == 0 { print("solo_text_test: all passed") } else { print("solo_text_test: \(failures) failed"); exit(1) }
     }
 }

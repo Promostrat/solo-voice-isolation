@@ -741,7 +741,7 @@ struct EnrollmentView<M: SoloModel>: View {
             }
             Text(c.hasVoiceSample
                  ? "Speaking styles on \(c.activeInputName): \(SoloText.stylesRecorded(rows.filter(\.recorded).count))."
-                 : "Record \(SoloText.myVoice) first; speaking styles are added on top of it.")
+                 : "Record your own voice (\(SoloText.myVoice)) first; speaking styles are added on top of it.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -868,7 +868,7 @@ struct VoiceStylesPart: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !modeUsesThem && rows.contains(where: \.recorded) {
-                Text("Only the speaker gates use these. You're on \(modeTitle), so they aren't used right now.")
+                Text(SoloText.stylesNotUsedByMode(modeTitle))
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -978,7 +978,7 @@ struct StyleEnrollmentContent: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !ownerTrained {
-                Text("Record \(SoloText.myVoice) on this mic first: styles are checked against it.")
+                Text(SoloText.recordMyVoiceFirst)
                     .font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }

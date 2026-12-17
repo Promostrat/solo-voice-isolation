@@ -819,7 +819,7 @@ final class AppController: ObservableObject {
                 return
             }
             guard hasVoiceSample else {
-                enrollMessage = "Record \(SoloText.myVoice) on this mic first: styles are checked against it."
+                enrollMessage = SoloText.recordMyVoiceFirst
                 return
             }
         }
@@ -987,10 +987,9 @@ final class AppController: ObservableObject {
     private func setVoiceCheck(_ uid: String, key: String?, _ check: VoiceCheck) {
         voiceChecks[uid] = voiceSamples[uid] != nil && (key == nil || trainingKeys[uid] == key) ? check : nil
         // His profile is what other voices are checked against: re-check which the gate may use.
-        pushOtherVoices()
         // His styles are checked only after his own training (first launch: his training first,
         // then colleagues, whose checks were queued at launch, then styles).
-        checkVoiceStyles()
+        after(.trainingChecked)
     }
 
     /// Deletes the training for the mic in use (other mics keep theirs).
@@ -1304,16 +1303,17 @@ final class AppController: ObservableObject {
     /// their guards against those colleagues, in the kinds' order. None until his own profile on
     /// that mic is known, or while an import holds the folder.
     private func gateVoiceRefs() -> (others: [OtherVoiceRef], styles: [OwnerStyleRef]) {
-        guard otherVoicesChangeable, case let .ready(owner)? = voiceChecks[activeInputUID] else { return ([], []) }
-        let colleagues = activeOtherVoices.compactMap { v -> GateRules.OtherVoiceCandidate? in
-            guard case let .ready(p)? = otherVoiceChecks[v.id] else { return nil }
-            return Self.colleagueCandidate(id: v.id, p)
-        }
-        let styles = activeVoiceStyles.compactMap { s -> GateRules.StyleCandidate? in
-            guard case let .ready(p)? = voiceStyleChecks[s.id] else { return nil }
-            return Self.styleCandidate(s.kind, p)
-        }
-        return GateRules.gateVoices(owner: Self.ownerVoice(owner), threshold: owner.threshold, colleagues: colleagues, styles: styles)
+        GateVoices.refs(activeMicKey: OtherVoiceStore.micKey(activeInputUID), ownerCheck: voiceChecks[activeInputUID],
+                        styles: voiceStyles, styleChecks: voiceStyleChecks, colleagues: otherVoices,
+                        colleagueChecks: otherVoiceChecks, changeable: otherVoicesChangeable)
+    }
+
+    /// Carries out what `GateVoices.steps(after:)` says follows an event (tested there; the call
+    /// sites are guarded by Tests/gate_voices_test.sh).
+    private func after(_ event: GateVoices.Event) {
+        let steps = GateVoices.steps(after: event)
+        if steps.contains(.push) { pushOtherVoices() }
+        if steps.contains(.checkStyles) { checkVoiceStyles() }
     }
 
     /// Pushes the colleagues and his styles to the gate, on every change to his profile, the
@@ -1330,22 +1330,16 @@ final class AppController: ObservableObject {
     }
 
     nonisolated static func colleagueCandidate(id: String, _ p: VoiceProfile) -> GateRules.OtherVoiceCandidate {
-        GateRules.OtherVoiceCandidate(id: id, embedding: p.embedding, poorQuality: p.quality == .poor,
-                                      windows: p.checkEmbeddings, windowSimilarities: p.checkSimilarities)
+        GateVoices.colleagueCandidate(id: id, p)
     }
 
     nonisolated static func styleCandidate(_ kind: VoiceStyleKind, _ p: VoiceProfile) -> GateRules.StyleCandidate {
-        GateRules.StyleCandidate(id: kind.rawValue, embedding: p.embedding, windows: p.checkEmbeddings,
-                                 windowSimilarities: p.checkSimilarities)
+        GateVoices.styleCandidate(kind, p)
     }
 
-    /// Whether the gate may use one style, judged against his training and the colleagues the gate
-    /// uses on that mic (`GateRules.styleUse`); the import says the same.
     nonisolated static func styleUse(_ kind: VoiceStyleKind, style p: VoiceProfile, owner: VoiceProfile,
                                      colleagues: [GateRules.OtherVoiceCandidate]) -> GateRules.StyleUse {
-        let main = ownerVoice(owner)
-        let usable = colleagues.filter { GateRules.use(of: $0, owner: main) == .usable }
-        return GateRules.styleUse(style: styleCandidate(kind, p), main: main, usableColleagues: usable, threshold: owner.threshold)
+        GateVoices.styleUse(kind, style: p, owner: owner, colleagues: colleagues)
     }
 
     /// The readout's label for an other voice: short, so the line stays compact.
@@ -1413,8 +1407,7 @@ final class AppController: ObservableObject {
                 + "Quit and reopen the app once the import has finished."
         }
         if voiceStyleIndexUnreadable {
-            return "The list of speaking styles on this Mac can't be read, so none are used and nothing can be recorded or deleted here. "
-                + "Quit the app and remove voice-styles.json and voice-style-* from the app's folder to start again."
+            return SoloText.stylesListUnreadable
         }
         return nil
     }
@@ -1435,7 +1428,7 @@ final class AppController: ObservableObject {
         }
         voiceStyles = voiceStyleStore.everything()
         if !voiceStyles.isEmpty { Diag.note("speaking styles: \(voiceStyles.count) stored") }
-        checkVoiceStyles()
+        after(.stylesLoaded)
     }
 
     /// The mic (UID) a style or colleague hash belongs to, among his trained mics.
@@ -1447,8 +1440,10 @@ final class AppController: ObservableObject {
     /// once his own training on that mic is checked: on first launch his training goes first, then
     /// the colleagues (queued at launch), then the styles.
     private func checkVoiceStyles() {
-        for s in voiceStyles where voiceStyleChecks[s.id] == nil {
-            guard let uid = micUID(forKey: s.micKey), case .ready? = voiceChecks[uid] else { continue }
+        let ready = Set(voiceChecks.compactMap { uid, check -> String? in
+            if case .ready = check { return OtherVoiceStore.micKey(uid) } else { return nil }
+        })
+        for s in GateVoices.stylesToCheck(voiceStyles, styleChecks: voiceStyleChecks, readyMicKeys: ready) {
             voiceStyleChecks[s.id] = .checking
             let store = voiceStyleStore
             voiceCheckQueue.async { [weak self] in
@@ -1485,7 +1480,7 @@ final class AppController: ObservableObject {
                     self.voiceStyleChecks[s.id] = .failed(f.message)
                     Diag.note("speaking style \(s.kind.rawValue) on \(self.micName(forKey: s.micKey)) checked FAILED (\(ms) ms): \(f.message)")
                 }
-                self.pushOtherVoices()
+                self.after(.styleChecked)
             }
         }
     }
@@ -1537,7 +1532,7 @@ final class AppController: ObservableObject {
                     self.enrollMessage = Self.styleSavedMessage(self.styleState(saved.saved.id, kind: kind, micUID: mic.uid),
                                                                 kind: kind, micName: mic.name,
                                                                 colleagueLabel: { id in self.otherVoices.first { $0.id == id }?.label })
-                    self.pushOtherVoices()
+                    self.after(.styleChanged)
                 }
             }
         }
@@ -1612,7 +1607,7 @@ final class AppController: ObservableObject {
         voiceStyles = voiceStyleStore.everything()
         voiceStyleChecks[removed.id] = nil
         Diag.note("speaking style \(kind.rawValue) deleted on \(micName(forKey: removed.micKey))")
-        pushOtherVoices()
+        after(.styleChanged)
     }
 
     private func micName(forKey key: String) -> String {

@@ -36,6 +36,12 @@ STUB
   for n in "1 normal" "2 mumble" "3 chewing" "4 tired" "5 drinking" "6 dictation bursts" "colleague notes"; do
     : > "$CLIPS/$n.wav"
   done
+  # A stub `open` first on PATH: records what the script would open (never the real app).
+  mkdir -p "$W/bin"
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/opened.log"\n' "$W" > "$W/bin/open"
+  chmod 755 "$W/bin/open"
+  export PATH="$W/bin:$PATH"
+  rm -f "$W/opened.log"
 
   # 1a. Maps the six clips by name, in order; other files skipped; never relaunches with --no-relaunch.
   echo 0 > "$W/dictating"; rm -f "$W/stub.log"
@@ -49,6 +55,15 @@ STUB
   done
   check "! grep -qF 'colleague notes' '$W/stub.log'" "a file that isn't one of the six is never imported"
   check "[[ \$OUT == *'Saved but not used'* ]]" "a clip saved but not used (exit 3) is reported, not failed"
+  check "[[ ! -e '$W/opened.log' ]]" "--no-relaunch: Solo is not opened"
+
+  # 1a'. Without --no-relaunch it opens that app again at the end; with --data-dir (a test folder) it doesn't.
+  "$SCRIPT" "$CLIPS" --mic-name "Wireless microphone" --app "$STUB_APP" >/dev/null 2>&1
+  check "[[ \$(cat '$W/opened.log' 2>/dev/null) == '$STUB_APP' ]]" "opens Solo again by default"
+  rm -f "$W/opened.log"
+  "$SCRIPT" "$CLIPS" --mic-name "Wireless microphone" --app "$STUB_APP" --data-dir "$W/dd" >/dev/null 2>&1
+  check "[[ ! -e '$W/opened.log' ]]" "--data-dir: Solo is not opened"
+  check "grep -qF -- '--data-dir $W/dd' '$W/stub.log'" "--data-dir passes through"
 
   # 1b. Refuses while Raycast dictates: nothing imported.
   echo 3 > "$W/dictating"; rm -f "$W/stub.log"

@@ -117,6 +117,18 @@ enum SoloText {
         "\(count) of \(VoiceStyleKind.allCases.count) recorded"
     }
 
+    /// A style needs his own training on the mic first (the window and its message say this).
+    static let recordMyVoiceFirst = "Record your own voice (\(myVoice)) on this mic first: styles are checked against it."
+
+    /// Settings, when the chosen way of keeping others out doesn't use his styles.
+    static func stylesNotUsedByMode(_ modeTitle: String) -> String {
+        "Only the voice-match ways use these. You're on \(modeTitle), so they aren't used right now."
+    }
+
+    /// Settings and the window when the styles' list can't be read.
+    static let stylesListUnreadable = "The list of speaking styles on this Mac can't be read, so none are used and nothing can be recorded "
+        + "or deleted here. Quit the app and remove voice-styles.json and voice-style-* from the app's folder to start again."
+
     static let stylesInfo = "Solo also recognises you when you mumble, chew, sound tired, drink or dictate in short bursts, "
         + "once you've recorded 30 seconds of each on this mic (Retrain my voice…, then What to record). "
         + "A style is used only if it sounds like your training and doesn't let a colleague through. "
