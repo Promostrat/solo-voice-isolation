@@ -112,7 +112,7 @@ struct InfoPopoverText: View {
 
 /// A row's value as a compact pop-up (the mock-up's pills): the current choice and a chevron,
 /// opening a menu with a check by the chosen item. Long names are cut in the middle. Items after
-/// the choices (`extra`, e.g. "Retrain my voice…") follow a separator.
+/// the choices (`extra`) follow a separator.
 struct SoloMenuPicker<Value: Hashable, Items: View, Extra: View>: View {
     /// What is being chosen (VoiceOver and the menu's picker).
     let title: String
@@ -171,9 +171,9 @@ struct SoloMenuPicker<Value: Hashable, Items: View, Extra: View>: View {
 
 extension SoloMenuPicker where Extra == EmptyView {
     init(title: String, selection: Binding<Value>, current: String, fullCurrent: String? = nil,
-         note: String? = nil, @ViewBuilder items: () -> Items) {
+         note: String? = nil, choicesDisabled: Bool = false, @ViewBuilder items: () -> Items) {
         self.init(title: title, selection: selection, current: current, fullCurrent: fullCurrent,
-                  note: note, items: items, extra: { EmptyView() })
+                  note: note, choicesDisabled: choicesDisabled, items: items, extra: { EmptyView() })
     }
 }
 

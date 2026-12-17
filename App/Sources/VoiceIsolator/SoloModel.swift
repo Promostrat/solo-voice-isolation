@@ -87,7 +87,8 @@ protocol SoloModel: ObservableObject {
     func deleteOtherVoice(_ id: String)
     func startEnrollment()
     func cancelEnrollment()
-    func deleteVoiceSample()
+    /// Deletes one mic's main training (Settings, or the training window for the mic in use).
+    func deleteVoiceSample(micUID: String)
     func refreshReplayModelStatus()
     func chooseFolderAndStartReplayReport()
     func cancelReplayReport()

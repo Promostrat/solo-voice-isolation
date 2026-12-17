@@ -47,8 +47,9 @@ enum SoloText {
     // MARK: "Only my voice" (one row, Caleb 15 Dec 2026)
 
     static let onlyMyVoiceOff = "Off"
+    /// On a mic not trained yet, the row's button. Its menu holds only the ways and Off: retraining
+    /// and deleting live in Settings (Caleb, 17 Dec 2026, 1.7.1).
     static let trainMyVoice = "Train my voice…"
-    static let retrainMyVoice = "Retrain my voice…"
 
     /// What the row's pill shows: the way it works when on, "Off" when off. nil on a mic not
     /// trained yet: then the row has no pill, only the Train my voice button.
@@ -100,6 +101,27 @@ enum SoloText {
         return (String(line[..<r.lowerBound]), right)
     }
 
+    // MARK: Main training in Settings (Caleb, 17 Dec 2026, 1.7.1)
+
+    /// Where his voice training is retrained or deleted (warnings and captions point here).
+    static let voiceTrainingPlace = "Settings → Voice training"
+    /// The first item under each mic in Settings.
+    static let mainTraining = "My voice (main training)"
+    static let mainTrainingMissing = "My voice: not trained"
+    static let retrainButton = "Retrain…"
+    static let trainButton = "Train…"
+    /// A mic not in use can't be recorded through.
+    static let trainingNeedsThisMic = "To train or retrain, use this mic."
+
+    /// The in-window confirmation before deleting a mic's main training.
+    static func deleteMainTrainingQuestion(micName: String) -> String { "Delete your voice training on \(micName)?" }
+    static let deleteMainTrainingEffect = "Only my voice stops removing other voices on this mic until you train it again. "
+        + "Your speaking styles on this mic are kept, but not used until then."
+    static let deleteMainTrainingConfirm = "Delete training"
+
+    /// Ends a warning that his training needs recording again.
+    static let trainAgainInSettings = "Train it again in \(voiceTrainingPlace)."
+
     // MARK: Speaking styles (1.7.0, Caleb 17 Dec 2026)
 
     /// The training window's menu: his main training, then the six styles.
@@ -130,7 +152,7 @@ enum SoloText {
         + "or deleted here. Quit the app and remove voice-styles.json and voice-style-* from the app's folder to start again."
 
     static let stylesInfo = "Solo also recognises you when you mumble, chew, sound tired, drink or dictate in short bursts, "
-        + "once you've recorded 30 seconds of each on this mic (Retrain my voice…, then What to record). "
+        + "once you've recorded 30 seconds of each on this mic (Record… beside each style in \(voiceTrainingPlace)). "
         + "A style is used only if it sounds like your training and doesn't let a colleague through. "
         + "Recordings stay on this Mac; delete any of them here."
 }

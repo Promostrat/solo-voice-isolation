@@ -48,6 +48,11 @@ Triage at the next milestone. Not in the build queue unless Caleb says "now".
   **Render review rulings** (Caleb, 15 Dec 2026): menu bar icon = the wave in a circle; "Only my voice" stays ONE
   row (no switch, no second line): its dropdown has an Off choice and "Retrain my voice…"; on a mic not yet trained
   there is no dropdown, just "Train my voice"; Background noise stays an on/off switch; the rest of the renders OK.
+  **Superseded (Caleb, 17 Dec 2026, built in 1.7.1):** "The only time it should say retrain my voice or train my voice
+  is if it's not got it, and then the actual training should be in settings." The dropdown now holds only the ways
+  and Off; "Train my voice" stays on an untrained mic. He also found it confusing that his main 30-second training
+  wasn't an item in Settings: Settings > Voice training now lists "My voice (main training)" first under each mic,
+  with its quality, Retrain… and Delete (confirmed in the window; styles kept but unused until retrained).
 - **Voice match robustness** **(BUILT in 1.7.0, 17 Dec 2026: TitaNet-small matcher plus six speaking
   styles; plan `docs/superpowers/plans/2026-12-17-voice-match-1.7.0.md`, changes in `docs/fork/CHANGES.md`)**
   (Caleb, 16 Dec 2026, "run the tests"): recognise him when he mumbles,

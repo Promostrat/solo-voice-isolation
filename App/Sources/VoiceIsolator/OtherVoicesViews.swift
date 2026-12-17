@@ -137,7 +137,7 @@ struct OtherVoiceRowView: View {
             return String(format: "Not used: sounds too much like you (%.2f). Record again while you stay silent.", l)
         case let .vetoesYou(share)?:
             return String(format: "Not used: it would mute %.0f%% of your own training. Record again while you stay silent.", share * 100)
-        case .wrongSize?: return "Not used: it can't be compared with your training. Retrain your voice, then this one."
+        case .wrongSize?: return "Not used: it can't be compared with your training. Retrain My voice above, then this one."
         }
     }
 }

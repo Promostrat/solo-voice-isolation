@@ -232,8 +232,9 @@ struct MenuView<M: SoloModel>: View {
     }
 
     /// "Only my voice" is one row (Caleb, 15 Dec 2026): icon, title, "i", and on the right a
-    /// pill whose menu holds the ways it works, Off, and Retrain my voice…; on a mic not trained
-    /// yet, just a Train my voice button. The untrained-mic warning stays in the status line.
+    /// pill whose menu holds the ways it works and Off; on a mic not trained yet, just a Train my
+    /// voice button. Retraining and deleting live in Settings > Voice training (Caleb, 17 Dec
+    /// 2026). The untrained-mic warning stays in the status line.
     private var onlyMyVoiceRow: some View {
         HStack(spacing: 0) {
             SoloRowIcon(systemName: "scope")
@@ -254,8 +255,6 @@ struct MenuView<M: SoloModel>: View {
                     Section {
                         Text(SoloText.onlyMyVoiceOff).tag(OnlyMyVoiceChoice.off)
                     }
-                } extra: {
-                    Button(SoloText.retrainMyVoice) { c.showTraining(otherVoice: false) }
                 }
                 .help("How \"Only my voice\" keeps other people out, or Off.")
             } else {
@@ -414,6 +413,8 @@ struct SettingsLabel: View {
 
 struct SettingsView<M: SoloModel>: View {
     @ObservedObject var c: M
+    /// Renders only: a mic whose delete confirmation shows from the start.
+    var confirmingDeleteUID: String? = nil
 
     var body: some View {
         Form {
@@ -469,7 +470,7 @@ struct SettingsView<M: SoloModel>: View {
             }
             DictationKeySection(isOn: $c.holdF18, state: c.dictationKeyState,
                                 openAccessibilitySettings: c.openAccessibilitySettings)
-            VoiceTrainingSection(c: c)
+            VoiceTrainingSection(c: c, confirmingDeleteUID: confirmingDeleteUID)
             ReplaySection(c: c)
             Section {
                 HStack {
@@ -614,31 +615,58 @@ enum DiagnosticsExport {
     }
 }
 
-/// Settings: each trained mic and how well its training recognises him.
+/// Settings: under each mic, his main training first (how well it recognises him, Retrain… and
+/// Delete, or "not trained" with Train…; Caleb, 17 Dec 2026, 1.7.1), then his speaking styles.
+/// Lists every trained mic, the mic in use, and a connected mic that still has styles.
 struct VoiceTrainingSection<M: SoloModel>: View {
     @ObservedObject var c: M
+    /// The mic whose delete confirmation shows (one at a time, in the window: no modal alert).
+    @State private var confirmingDeleteUID: String?
+
+    init(c: M, confirmingDeleteUID: String? = nil) {
+        self.c = c
+        _confirmingDeleteUID = State(initialValue: confirmingDeleteUID)
+    }
+
+    private var mics: [VoiceTrainingMics.Mic] {
+        VoiceTrainingMics.list(trained: c.voiceSamples.mapValues(\.micName),
+                               active: (uid: c.activeInputUID, name: c.activeInputName),
+                               connected: c.inputs.map { (uid: $0.uid, name: $0.name) },
+                               hasStyles: { uid in c.voiceStyleRows(micUID: uid).contains(where: \.recorded) })
+    }
 
     var body: some View {
         Section("Voice training") {
-            if c.voiceSamples.isEmpty {
-                Text("No mic is trained yet. Use Train my voice in the menu.")
+            if mics.isEmpty {
+                Text("No mic is trained yet.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(c.voiceSamples.sorted { $0.value.micName < $1.value.micName }, id: \.key) { uid, info in
+            ForEach(mics, id: \.uid) { mic in
+                let uid = mic.uid
+                let rows = c.voiceStyleRows(micUID: uid)
                 VStack(alignment: .leading, spacing: 4) {
-                    SettingsLabel(info.micName, "mic").bold()
-                    VoiceCheckView(check: c.voiceChecks[uid])
+                    SettingsLabel(mic.name, "mic").bold()
+                    MainTrainingPart(micName: mic.name, trained: mic.trained, check: c.voiceChecks[uid],
+                                     canRecord: uid == c.activeInputUID, busy: c.isRecording,
+                                     confirmingDelete: Binding(
+                                         get: { confirmingDeleteUID == uid },
+                                         set: { confirmingDeleteUID = $0 ? uid : nil }),
+                                     train: { c.showTraining(otherVoice: false) },
+                                     delete: { c.deleteVoiceSample(micUID: uid) })
                         .padding(.leading, SoloStyle.rowTextInset)
-                    // His speaking styles on this mic (1.7.0).
-                    VoiceStylesPart(rows: c.voiceStyleRows(micUID: uid),
-                                    canRecord: uid == c.activeInputUID,
-                                    modeUsesThem: c.isolationMode.gateKind == .speaker,
-                                    modeTitle: c.isolationMode.title,
-                                    problem: c.voiceStylesProblem,
-                                    delete: { c.deleteVoiceStyle($0, micUID: uid) },
-                                    record: { c.showStyleTraining($0) })
-                        .padding(.leading, SoloStyle.rowTextInset)
-                        .padding(.top, 4)
+                    // His speaking styles on this mic (1.7.0); kept, unused, while it's untrained.
+                    if mic.trained || rows.contains(where: \.recorded) {
+                        VoiceStylesPart(rows: rows,
+                                        canRecord: uid == c.activeInputUID,
+                                        modeUsesThem: c.isolationMode.gateKind == .speaker,
+                                        modeTitle: c.isolationMode.title,
+                                        problem: c.voiceStylesProblem,
+                                        ownerTrained: mic.trained,
+                                        delete: { c.deleteVoiceStyle($0, micUID: uid) },
+                                        record: { c.showStyleTraining($0) })
+                            .padding(.leading, SoloStyle.rowTextInset)
+                            .padding(.top, 4)
+                    }
                 }
             }
             // Other voices to reject on the mic in use (1.5.0).
@@ -805,7 +833,7 @@ struct EnrollmentView<M: SoloModel>: View {
 
             HStack {
                 if c.hasVoiceSample && !c.isRecording {
-                    Button("Delete training for this mic", role: .destructive) { c.deleteVoiceSample() }
+                    Button("Delete training for this mic", role: .destructive) { c.deleteVoiceSample(micUID: c.activeInputUID) }
                 }
                 Spacer()
                 if c.isRecording {
@@ -852,6 +880,9 @@ struct VoiceStylesPart: View {
     let modeUsesThem: Bool
     let modeTitle: String
     var problem: String? = nil
+    /// His main training on this mic exists (1.7.1: after a delete the styles are kept, unused,
+    /// and none can be recorded until it's trained again).
+    var ownerTrained = true
     let delete: (VoiceStyleKind) -> Void
     let record: (VoiceStyleKind) -> Void
 
@@ -867,7 +898,11 @@ struct VoiceStylesPart: View {
                     .font(.caption).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !modeUsesThem && rows.contains(where: \.recorded) {
+            if !ownerTrained {
+                Text("Kept, but not used until My voice is trained on this mic.")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !modeUsesThem && rows.contains(where: \.recorded) {
                 Text(SoloText.stylesNotUsedByMode(modeTitle))
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -885,7 +920,7 @@ struct VoiceStylesPart: View {
                             .controlSize(.small)
                             .disabled(problem != nil)
                             .accessibilityLabel("Delete \(row.kind.title)")
-                    } else if canRecord {
+                    } else if canRecord && ownerTrained {
                         Button("Record…") { record(row.kind) }
                             .controlSize(.small)
                             .disabled(problem != nil)
@@ -893,11 +928,89 @@ struct VoiceStylesPart: View {
                     }
                 }
             }
-            if !canRecord && rows.contains(where: { !$0.recorded }) {
+            if ownerTrained && !canRecord && rows.contains(where: { !$0.recorded }) {
                 Text("To record a style, use this mic.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// Settings > Voice training, the first item under each mic (Caleb, 17 Dec 2026, 1.7.1): his main
+/// training with how well it recognises him, Retrain… (the training window on My voice) and
+/// Delete, which asks in the window first and says what happens; or "My voice: not trained" with
+/// Train…. Plain values and actions, so it renders off-screen without the app.
+struct MainTrainingPart: View {
+    let micName: String
+    let trained: Bool
+    let check: VoiceCheck?
+    /// This mic is the one in use (training records through it).
+    let canRecord: Bool
+    /// A recording is under way: nothing changes meanwhile.
+    let busy: Bool
+    @Binding var confirmingDelete: Bool
+    let train: () -> Void
+    let delete: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(trained ? SoloText.mainTraining : SoloText.mainTrainingMissing)
+                    .font(.callout).bold()
+                Spacer(minLength: 4)
+                if canRecord {
+                    Button(trained ? SoloText.retrainButton : SoloText.trainButton, action: train)
+                        .controlSize(.small)
+                        .disabled(busy)
+                        .accessibilityLabel(trained ? "Retrain your voice on \(micName)" : "Train your voice on \(micName)")
+                }
+                if trained {
+                    Button("Delete", role: .destructive) { confirmingDelete = true }
+                        .controlSize(.small)
+                        .disabled(busy || confirmingDelete)
+                        .accessibilityLabel("Delete your voice training on \(micName)")
+                }
+            }
+            if trained {
+                VoiceCheckView(check: check)
+            }
+            if !canRecord {
+                Text(SoloText.trainingNeedsThisMic)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if trained && confirmingDelete {
+                confirmation
+            }
+        }
+    }
+
+    /// In the window, not a modal alert: nothing blocks while it shows.
+    private var confirmation: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(SoloText.deleteMainTrainingQuestion(micName: micName))
+                .font(.callout).bold()
+                .fixedSize(horizontal: false, vertical: true)
+            Text(SoloText.deleteMainTrainingEffect)
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel") { confirmingDelete = false }
+                    .controlSize(.small)
+                    .keyboardShortcut(.cancelAction)
+                Button(SoloText.deleteMainTrainingConfirm, role: .destructive) {
+                    confirmingDelete = false
+                    delete()
+                }
+                .controlSize(.small)
+                .disabled(busy)
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.red.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.red.opacity(0.35)))
+        .padding(.top, 4)
+        .accessibilityElement(children: .contain)
     }
 }
 
