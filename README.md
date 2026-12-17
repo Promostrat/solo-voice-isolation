@@ -44,6 +44,13 @@ Everything runs on your Mac. No account, no subscription, no network access at r
 | `App/` | SwiftUI menu bar app. Two AUHAL units move audio through lock-free rings (`CAudioIO`, plain C so the realtime threads never touch Swift's allocator); a processing thread runs the models through the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) C API with a statically linked ONNX Runtime. |
 | Models | `dpdfnet2_48khz_hr.onnx` (10 MB) for noise, VoxLock int8 (`enroll.onnx` + `chunk_int8.onnx`, 79 MB) for voice isolation. Bundled inside the app. |
 
+The real mic is only open while an app reads Solo Microphone (or the panel or Settings is open).
+The panel's status says **Ready · <mic>** (grey) when no app is using Solo, and names who is
+listening when one is: **Raycast listening**, **Zoom listening**, **Google Chrome listening**
+(Google Meet), **Raycast and Zoom listening**, or **3 apps listening**. Solo asks macOS which apps
+read its mic; a call in Safari may show plain **Listening**, because Safari's audio runs in a macOS
+system process.
+
 Added latency is about the processing chunk (40 ms by default) plus about 25 ms of model
 look-ahead and a small safety buffer, so around 80 to 100 ms in total.
 
@@ -180,6 +187,9 @@ In this fork (1.3.0+) the virtual mic (Solo Microphone (Isolated)) only exists w
 
 - "Only my voice" works at 16 kHz (the VoxLock model's rate), which is the same as most call apps send. Noise removal alone keeps the full 48 kHz band.
 - If you and someone else talk at exactly the same time, some of their voice can leak through.
+- After an app-only install the driver's own listener count can stop answering until the next full
+  install or restart; Solo then relies on macOS's list of apps reading its mic (1.6.2), which is
+  logged once in the diagnostics.
 - The driver and app are ad-hoc signed for your own Mac. To share the app with others you would need an Apple Developer ID and notarization.
 
 ## Releasing (maintainers)

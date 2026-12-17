@@ -24,6 +24,10 @@ couldn't name the listening app.
   Zoom's bundle id) and "Google Chrome listening" (a reader macOS can't name is named after the
   outermost app its program sits in). Solo itself and system processes outside any app stay
   unnamed. Tests: `Tests/mic_demand_test.swift`.
+- **Review fixes (Tier A review GO):** Solo follows the virtual mic to a new device ID on every
+  device change, so its listeners can't stay on a dead ID; the "driver listener count unavailable"
+  log line is written again when its source changes. Installed app-only 16 Dec 14:58: the real mic
+  closed at once (no app listening).
 
 ## 1.6.1 (16 Dec 2026): switch-overs aren't "Mac busy", who is listening, app-only install
 

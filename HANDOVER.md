@@ -6,12 +6,10 @@ Last audited: v1.6.2 · 2026-12-16 · Solo rebrand session (Claude Opus 5.5, Mac
 - **What this is:** Caleb's fork of `ilirhushi/mac-voice-isolator`, renamed **Solo** in 1.6.0: a menu bar app plus
   CoreAudio virtual mic ("Solo Microphone (Isolated)") that removes other voices (VoxLock / voice gates trained on
   his voice) and noise (DPDFNet) locally. Purpose: clean input for Raycast Dictation in a shared office.
-- **State right now (16 Dec, 14:58):** **Solo 1.6.2 installed** (fixes 1.6.1's mic left open: after an app-only
-  install the driver's 'viUs' count reads back nil, so macOS's reader list now decides; Zoom and Chrome named). Before that, **1.6.1 installed** on the MacBook Pro and in daily use (1.6.0 rebrand
-  installed 15 Dec 23:13; Caleb confirmed Raycast on "Solo Microphone (Isolated)" and said the real panel "looks epic").
-  1.6.1: switching Solo, Only my voice, its mode or the noise filter no longer shows a false "Mac busy" (counted as a
-  switch-over); status reads "Ready · mic" (grey, meters only) or "Raycast listening · mic" (names the reading apps);
-  `scripts/install.sh --app-only` updates just the app with no password (it always rebuilds and checks VERSION).
+- **State right now (17 Dec):** **Solo 1.6.2 installed** on the MacBook Pro, in daily use with Raycast on "Solo
+  Microphone (Isolated)". 1.6.2: when the driver's 'viUs' count reads back nil (after an app-only install) macOS's
+  reader list decides; status names Zoom and Google Chrome (Meet). 1.6.1: no false "Mac busy" on switch-overs; status
+  "Ready · mic" (grey) or "<App> listening · mic"; `scripts/install.sh --app-only` (no password, always rebuilds).
   - **Colleagues:** both in use: nearby colleague (fair) and the desk colleague's new 16 Dec recording (good, 0.65).
     Offline test (held-out halves of the training clips, shipped gate code): the desk colleague leaks ~0.8 s per 35 s
     whether trained or not (all at phrase starts, on loudness before any voice match; his best match 0.34 vs threshold
@@ -134,7 +132,8 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 ## Recent sessions
 - 2026-12-16 (1.6.1 -> 1.6.2): found mic open 2 h+ after app-only install (driver count nil); Caleb's Zoom/Meet test
   named readers (zoom.us; Chrome helper unnamed); Tier A GO + 2 minors fixed. Next: offline voice-robustness tests once
-  Caleb records 6 clips (Documents/Solo voice tests: normal, mumble, chewing, tired, upbeat, dictation bursts).
+  Caleb records 6 clips with `tools/record-voice-tests.command` (copy on his Desktop; clips in ~/Desktop/Solo voice
+  tests: normal, mumble, chewing, tired, drinking, dictation bursts; raw Wireless mic, never in the repo).
 - 2026-12-16 (1.6.0 -> 1.6.1): Caleb's feedback: false Mac busy on toggle fixed, status wording (his pick, with app
   names), desk colleague leak test; Tier A review + one fix round; installed app-only.
 - 2026-12-15 (evening, 1.5.0 -> 1.6.0): Solo rebrand. Name clash check; two builders in parallel (names/icons/installer,
