@@ -13,8 +13,11 @@ import Foundation
 ///   sample heard before the press has been played into the virtual mic, plus a margin for the
 ///   driver and the reading app, the tap posts its own F18 (tagged, so it passes through). Never
 ///   later than `holdCap`.
-/// - After a held stop is sent, if the indicator is still up `verifyAfter` later, the stop didn't
-///   work: the feature switches to plain pass-through for the rest of the app's session.
+/// - After a held stop is sent, the indicator should go away by itself. Raycast can take 5-20 s
+///   or more to finish transcribing (live 16-17 Dec, 1.6.3), so an indicator still up
+///   `verifyAfter` later is watched, not judged: only if it stays up for the whole `watchWindow`
+///   did the stop not work, and the feature switches to plain pass-through until the setting is
+///   turned off and on (or the app restarts).
 /// - If the indicator has never been seen after `RaycastHUD.startsBeforeGivingUp` starts, F18 is
 ///   not held (Settings and the panel say so), so a Raycast redesign degrades safely.
 /// These rules are pure, so they are tested without a keyboard or audio
@@ -32,8 +35,13 @@ enum DictationKey {
     /// An untagged F18 this soon after our own is another tool re-posting ours: it passes, so
     /// the two of us can't loop.
     static let echoWindow: TimeInterval = 0.3
-    /// After a held stop is sent, Raycast's dictation indicator should be gone by then.
+    /// After a held stop is sent, Raycast's dictation indicator is first checked this much later.
     static let verifyAfter: TimeInterval = 1.5
+    /// Still up then, it is watched (`watchInterval`) for this long after the held stop: only an
+    /// indicator up for the whole window means Raycast ignored the stop (1.6.3).
+    static let watchWindow: TimeInterval = 60
+    /// How often the indicator is checked while watched, after the first check.
+    static let watchInterval: TimeInterval = 1
     /// The tap's callback must decide quickly: a decision this slow (macOS may already have
     /// passed the key on) cancels the hold and passes the key.
     static let slowDecision: TimeInterval = 0.3
@@ -153,6 +161,38 @@ enum HoldStep: Equatable {
     }
 }
 
+/// One check of a held stop's watch (`DictationKeyRules.checkStop`).
+enum StopCheck: Equatable {
+    /// Gone at the first check: the usual case.
+    case gone
+    /// Still up at the first check: Raycast is still finishing; watching.
+    case stillFinishing
+    /// Still up at a later check, within the window.
+    case watching
+    /// Gone at a later check: Raycast finished this long after the held stop.
+    case finishedLate(seconds: Double)
+    /// Not known (no fresh poll): the watch ends, and never trips.
+    case unknown
+    /// Up for the whole window: Raycast ignored the stop. Pass F18 through from now on.
+    case notResponding
+
+    var logLine: String? {
+        switch self {
+        case .stillFinishing:
+            return "F18 stop: Raycast still finishing after \(Self.seconds(DictationKey.verifyAfter)) s; watching"
+        case let .finishedLate(seconds):
+            return "Raycast finished \(Self.seconds(seconds)) s after the held stop"
+        case .notResponding:
+            return "F18 stop: Raycast's dictation indicator still up \(Int(DictationKey.watchWindow)) s after the held stop: "
+                + "passing F18 straight through (turn the F18 setting off and on to retry)"
+        case .gone, .watching, .unknown:
+            return nil
+        }
+    }
+
+    private static func seconds(_ s: Double) -> String { String(format: "%.1f", s) }
+}
+
 /// The tap's state machine. Lives on the tap thread only.
 ///
 /// Rules:
@@ -166,6 +206,8 @@ enum HoldStep: Equatable {
 ///   repeat never starts a hold.
 /// - A release is swallowed when its press was (also when the hold has already sent).
 /// - An untagged F18 within `echoWindow` of our own send passes (a re-poster's copy).
+/// - A held stop is watched afterwards (`checkStop`); a real F18 press ends the watch (the
+///   app's state is his again) and is decided by the rules above, like any press.
 /// - After `notResponding`, every F18 passes.
 struct DictationKeyRules {
     struct Hold: Equatable {
@@ -174,16 +216,33 @@ struct DictationKeyRules {
         var id: Int
     }
 
+    /// A sent stop being checked: Raycast's indicator should go away by itself.
+    struct Watch: Equatable {
+        var sentAt: TimeInterval
+        var nextCheck: TimeInterval
+        /// Still up at the first check (logged once).
+        var saidStillFinishing = false
+    }
+
     private(set) var hold: Hold?
     /// The current press of F18 was swallowed, so its release and repeats are too.
     private(set) var swallowingPress = false
     /// When our last F18 was posted.
     private(set) var lastSent: TimeInterval?
-    /// When to check that the last held stop worked (nil: nothing to check).
-    private(set) var verifyAt: TimeInterval?
+    /// The last held stop being checked (nil: nothing to check).
+    private(set) var watch: Watch?
     /// A held stop didn't stop the app: pass F18 through from now on.
     private(set) var notResponding = false
+    /// How long a still-up indicator is watched (`DictationKey.watchWindow`; shorter in tests).
+    let watchWindow: TimeInterval
     private var nextID = 0
+
+    init(watchWindow: TimeInterval = DictationKey.watchWindow) {
+        self.watchWindow = watchWindow
+    }
+
+    /// When the watch's next check is due (nil: nothing to check).
+    var watchCheckAt: TimeInterval? { watch?.nextCheck }
 
     mutating func decide(_ e: KeyPress, featureOn: Bool, now: TimeInterval = 0,
                          context: () -> PressContext) -> KeyDecision {
@@ -203,7 +262,7 @@ struct DictationKeyRules {
             guard !e.modifiers else { return .pass(.modifiers) }
             if let t = lastSent, now - t < DictationKey.echoWindow { return .pass(.echoOfOwnSend) }
             // A real press after our send: the app's state is his again, so the check is moot.
-            verifyAt = nil
+            watch = nil
             if hold != nil {
                 swallowingPress = true
                 return .swallow(.pressedDuringHold)
@@ -267,29 +326,43 @@ struct DictationKeyRules {
         return true
     }
 
-    /// Our F18 went out at `now`; for a stop, check later that it worked.
+    /// Our F18 went out at `now`; for a stop, watch that it worked.
     mutating func noteSent(_ outcome: HoldOutcome, now: TimeInterval) {
         lastSent = now
-        verifyAt = outcome.isStop ? now + DictationKey.verifyAfter : nil
+        watch = outcome.isStop ? Watch(sentAt: now, nextCheck: now + DictationKey.verifyAfter) : nil
     }
 
-    /// True once, when the check of the last held stop is due.
-    mutating func verifyDue(now: TimeInterval) -> Bool {
-        guard let at = verifyAt, now >= at else { return false }
-        verifyAt = nil
-        return true
+    /// Checks the last held stop when a check is due (nil otherwise; `indicatorVisible` is then
+    /// not read). The indicator up (`true`), gone (`false`) or not known (`nil`: ends the watch,
+    /// never trips). Up at a check at or past `watchWindow` after the stop switches the tap to
+    /// pass-through (`.notResponding`, once).
+    mutating func checkStop(now: TimeInterval, indicatorVisible: () -> Bool?) -> StopCheck? {
+        guard var w = watch, now >= w.nextCheck else { return nil }
+        let first = !w.saidStillFinishing
+        switch indicatorVisible() {
+        case nil:
+            watch = nil
+            return .unknown
+        case false?:
+            watch = nil
+            return first ? .gone : .finishedLate(seconds: now - w.sentAt)
+        case true?:
+            let end = w.sentAt + watchWindow
+            if now >= end {
+                watch = nil
+                guard !notResponding else { return nil }
+                notResponding = true
+                return .notResponding
+            }
+            w.saidStillFinishing = true
+            w.nextCheck = min(now + DictationKey.watchInterval, end)
+            watch = w
+            return first ? .stillFinishing : .watching
+        }
     }
 
-    /// The check's answer: Raycast's indicator is still up (`true`), gone (`false`) or not known
-    /// (`nil`: never trips). Returns true when this switched the tap to pass-through.
-    mutating func verified(stillDictating: Bool?) -> Bool {
-        guard stillDictating == true, !notResponding else { return false }
-        notResponding = true
-        return true
-    }
-
-    /// The tap needs its poll timer: a hold or a pending check.
-    var needsPolling: Bool { hold != nil || verifyAt != nil }
+    /// The tap needs its poll timer: a hold or a stop being watched.
+    var needsPolling: Bool { hold != nil || watch != nil }
 
     private static func ms(_ seconds: TimeInterval) -> Int { Int((max(0, seconds) * 1000).rounded()) }
 }
@@ -304,8 +377,9 @@ enum DictationKeyState: Equatable {
     case active
     /// Allowed, but macOS refused the tap: F18 works as before.
     case failed
-    /// A held F18 didn't stop the dictating app: F18 passes straight through until the app
-    /// restarts.
+    /// A held F18 didn't stop the dictating app (its indicator stayed up for the whole
+    /// `DictationKey.watchWindow`): F18 passes straight through until the setting is turned off
+    /// and on, or the app restarts.
     case notResponding
     /// Raycast's dictation indicator was never seen: F18 passes straight through (1.4.2).
     case indicatorNotFound
@@ -323,6 +397,11 @@ enum DictationKeyState: Equatable {
 }
 
 extension DictationKeyState {
+    /// Whether a "Raycast didn't respond" trip still stands once the F18 setting is set to `on`:
+    /// turning the setting off clears it, so turning it back on retries with a fresh tap (1.6.3;
+    /// before, only an app restart did).
+    static func notRespondingAfterSetting(on: Bool, was: Bool) -> Bool { on && was }
+
     /// The menu bar panel's one-line F18 caption (Caleb, 15 Dec 2026, 1.4.1).
     func panelCaption(lastHold: LastHold?) -> String {
         switch self {

@@ -19,7 +19,8 @@ struct DictationKeyHooks {
     var startPassed: () -> Void
     /// A held stop was sent (for the panel's "last stop held" caption).
     var stopSent: (_ outcome: HoldOutcome, _ heldMs: Int) -> Void
-    /// A held stop didn't stop Raycast: the tap passes F18 through from now on.
+    /// A held stop didn't stop Raycast (its indicator stayed up for the whole watch window): the
+    /// tap passes F18 through from now on.
     var notResponding: () -> Void
     /// Raycast's indicator was never seen after several starts (said once per session).
     var indicatorMissing: () -> Void
@@ -58,22 +59,29 @@ struct DictationKeyTapSystem {
 ///   `DictationKey.slowDecision` cancels the hold and passes the key; a tap timeout (macOS passed
 ///   the key on itself) cancels the hold, never sending a second F18.
 /// - A held stop is checked every `pollInterval` and sent as F18 down + up, tagged with
-///   `DictationKey.syntheticTag` so this tap passes it. `DictationKey.verifyAfter` later, if
-///   Raycast's indicator is still up, the tap passes F18 through for good (`hooks.notResponding`).
+///   `DictationKey.syntheticTag` so this tap passes it. `DictationKey.verifyAfter` later the stop
+///   is checked: an indicator still up is watched once a second (Raycast can take many seconds
+///   to finish), and only one up for the whole `DictationKey.watchWindow` makes the tap pass F18
+///   through for good (`hooks.notResponding`). A press of his ends the watch.
 /// - Escape during a hold sends the held F18 first, then the Escape.
 /// - Removing the tap (feature off, app quitting) sends a held stop first. If the app crashes
 ///   the tap dies with it and F18 reaches Raycast directly again.
 final class DictationKeyTap: @unchecked Sendable {
     static let pollInterval: TimeInterval = 0.005
+    /// While only a sent stop is watched (no hold), the timer fires at each check's due time,
+    /// at most this often: cheap over the long watch window.
+    static let watchPollInterval: TimeInterval = DictationKey.watchInterval
     /// "Turned off by macOS" is logged at most this often.
     static let disableLogInterval: TimeInterval = 60
 
     private let hooks: DictationKeyHooks
     private let system: DictationKeyTapSystem
     // Tap thread only (after start() returns).
-    private var rules = DictationKeyRules()
+    private var rules: DictationKeyRules
     private var port: CFMachPort?
     private var pollTimer: CFRunLoopTimer?
+    /// The running poll timer's interval (tests read it on the tap thread; nil: not polling).
+    private(set) var pollingInterval: TimeInterval?
     /// Flags of the press being held, reused on the F18 sent for it (e.g. the fn flag).
     private var heldFlags: CGEventFlags = []
     private var lastDisableLog: TimeInterval?
@@ -84,9 +92,12 @@ final class DictationKeyTap: @unchecked Sendable {
     private var thread: Thread?
     private let finished = DispatchSemaphore(value: 0)
 
-    init(hooks: DictationKeyHooks, system: DictationKeyTapSystem = .live) {
+    /// `watchWindow`: shorter only in the headless test.
+    init(hooks: DictationKeyHooks, system: DictationKeyTapSystem = .live,
+         watchWindow: TimeInterval = DictationKey.watchWindow) {
         self.hooks = hooks
         self.system = system
+        rules = DictationKeyRules(watchWindow: watchWindow)
     }
 
     /// Starts the thread and installs the tap. Returns false (and leaves nothing running) when
@@ -195,6 +206,7 @@ final class DictationKeyTap: @unchecked Sendable {
             isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
             userData: event.getIntegerValueField(.eventSourceUserData),
             modifiers: !flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty)
+        let wasWatching = rules.watch?.saidStillFinishing == true
         let decision = rules.decide(press, featureOn: true, now: entered) { [hooks] in
             // The press position first: it is "now".
             let target = hooks.pressTarget()
@@ -208,6 +220,10 @@ final class DictationKeyTap: @unchecked Sendable {
                 hooks.log("F18 passed through: deciding took \(Int(took * 1000)) ms")
                 return pass
             }
+        }
+        if wasWatching && rules.watch == nil {
+            hooks.log("F18 pressed while Raycast was still finishing: stopped watching")
+            updatePolling()
         }
         if let line = decision.logLine { hooks.log(line) }
         if decision == .pass(.indicatorNotFound) && !saidIndicatorMissing {
@@ -242,23 +258,37 @@ final class DictationKeyTap: @unchecked Sendable {
         return nil
     }
 
+    /// A hold is polled every `pollInterval`; a watched stop only at its checks' due times.
     private func updatePolling() {
-        if rules.needsPolling {
-            guard pollTimer == nil else { return }
-            let timer = CFRunLoopTimerCreateWithHandler(nil, CFAbsoluteTimeGetCurrent() + Self.pollInterval,
-                                                        Self.pollInterval, 0, 0) { [weak self] _ in
-                self?.poll()
+        if rules.hold != nil {
+            if pollingInterval != Self.pollInterval { startTimer(interval: Self.pollInterval, firstIn: Self.pollInterval) }
+        } else if let due = rules.watchCheckAt {
+            let firstIn = max(0, due - Self.now())
+            if pollingInterval != Self.watchPollInterval {
+                startTimer(interval: Self.watchPollInterval, firstIn: firstIn)
+            } else if let pollTimer {
+                CFRunLoopTimerSetNextFireDate(pollTimer, CFAbsoluteTimeGetCurrent() + firstIn)
             }
-            pollTimer = timer
-            CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, .commonModes)
         } else {
             stopPolling()
         }
     }
 
+    private func startTimer(interval: TimeInterval, firstIn: TimeInterval) {
+        stopPolling()
+        let timer = CFRunLoopTimerCreateWithHandler(nil, CFAbsoluteTimeGetCurrent() + firstIn,
+                                                    interval, 0, 0) { [weak self] _ in
+            self?.poll()
+        }
+        pollTimer = timer
+        pollingInterval = interval
+        CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, .commonModes)
+    }
+
     private func stopPolling() {
         if let pollTimer { CFRunLoopTimerInvalidate(pollTimer) }
         pollTimer = nil
+        pollingInterval = nil
     }
 
     private func poll() {
@@ -267,9 +297,9 @@ final class DictationKeyTap: @unchecked Sendable {
             let step = rules.step(played: hooks.played(session), now: now)
             if step.send != nil { _ = finish(step) }
         }
-        if rules.verifyDue(now: now), rules.verified(stillDictating: hooks.indicatorVisible()) {
-            hooks.log("F18 sent but Raycast's dictation indicator is still up: passing F18 straight through from now on")
-            hooks.notResponding()
+        if let check = rules.checkStop(now: now, indicatorVisible: hooks.indicatorVisible) {
+            if let line = check.logLine { hooks.log(line) }
+            if check == .notResponding { hooks.notResponding() }
         }
         updatePolling()
     }

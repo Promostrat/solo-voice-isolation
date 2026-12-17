@@ -4,6 +4,30 @@ Upstream: https://github.com/ilirhushi/mac-voice-isolator (remote `upstream`, fe
 Baseline: tag `baseline-upstream-v1.1.0` (upstream `18fa327`). Fork version lives in `VERSION`.
 The driver is unchanged from upstream except where noted (heartbeat in 1.3.0, the mic name in the Solo rebrand); every other change below is in the app or the scripts.
 
+## 1.6.3 (17 Dec 2026): slow Raycast no longer switches the F18 tail-saver off
+
+From Caleb's logs of 16-17 Dec: Raycast's transcription became slow, and its dictation indicator
+stayed up 5-20 s after a stop while it finished (Raycast's own log: stop, "Dictation stop timed
+out" 5 s later, completed 8 s later). Solo's check 1.5 s after a held stop took that for "Raycast
+ignored the F18" and passed F18 straight through for the rest of the session, so every later
+dictation lost its last words again.
+
+- **Watched, not judged at 1.5 s:** an indicator still up 1.5 s after the held stop is now
+  watched once a second. Raycast responded if it goes away by itself within 60 s; only an
+  indicator up for the whole 60 s switches the tail-saver off. Not known (no fresh sighting) still
+  never switches it off. Slow Raycast shows in the log: "F18 stop: Raycast still finishing after
+  1.5 s; watching", then "Raycast finished 8.5 s after the held stop".
+- **A press of his during the watch:** F18 pressed while Raycast is still finishing ends the
+  watch (logged: "F18 pressed while Raycast was still finishing: stopped watching") and is decided
+  as any press is (indicator up: a stop, held). Raycast's state is his again after his own press,
+  so the earlier stop can't be judged any more.
+- **Off and on retries:** turning the F18 setting off and on clears a "Raycast didn't respond"
+  switch-off (before, only quitting Solo did); Settings says so.
+- Tests: `Tests/dictation_key_test.swift` (up at 1.5 s and gone at 8 s: no switch-off and the
+  next stop is held; up the whole window: switches off once, at 60 s; not known: never; a press
+  ends the watch; off and on re-arms), `Tests/dictation_key_tap_test.swift` (the same on the tap's
+  own thread with short windows; the watch polls once a second, not every 5 ms).
+
 ## 1.6.2 (16 Dec 2026): the real mic closes again after an app-only install
 
 From Caleb's log of 16 Dec: after installing 1.6.1 app-only (no audio restart) the log said "apps
