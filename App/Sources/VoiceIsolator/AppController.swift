@@ -21,8 +21,15 @@ final class AppController: ObservableObject {
     @Published var outputGainDB: Double { didSet { save(); pushOptions() } }
     @Published var selectedInputUID: String { didSet { save(); restart() } }
     /// F18 tail-saver (Caleb, 15 Dec 2026, 1.4.0): hold the F18 that stops dictation until the
-    /// audio up to the press has reached the dictating app. Default on.
-    @Published var holdF18: Bool { didSet { save(); updateKeyTap(promptIfNeeded: holdF18 && !oldValue, reason: "setting changed") } }
+    /// audio up to the press has reached the dictating app. Default on. Turning it off clears a
+    /// "Raycast didn't respond" trip, so off and on retries (1.6.3).
+    @Published var holdF18: Bool {
+        didSet {
+            keyHoldNotResponding = DictationKeyState.notRespondingAfterSetting(on: holdF18, was: keyHoldNotResponding)
+            save()
+            updateKeyTap(promptIfNeeded: holdF18 && !oldValue, reason: "setting changed")
+        }
+    }
     /// What the F18 setting is doing now (Settings and the panel show it).
     @Published private(set) var dictationKeyState: DictationKeyState = .off
     /// The last held stop this app session (the panel's F18 caption, 1.4.1).
@@ -202,8 +209,9 @@ final class AppController: ObservableObject {
     /// An app reads the virtual mic (the indicator is watched only then).
     private var virtualMicRead = false
     private var accessibilityObserver: NSObjectProtocol?
-    /// A held F18 didn't stop the dictating app this session (review I2): F18 passes straight
-    /// through until the app is restarted.
+    /// A held F18 didn't stop the dictating app this session (review I2; its indicator stayed up
+    /// for the whole watch window, 1.6.3): F18 passes straight through until the setting is
+    /// turned off and on (a fresh tap, fresh rules) or the app is restarted.
     private var keyHoldNotResponding = false
 
     /// Separate tiny model for the menu bar icon, so the status item only

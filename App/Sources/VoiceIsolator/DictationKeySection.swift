@@ -21,7 +21,7 @@ struct DictationKeySection: View {
                         .foregroundStyle(Color.orange)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(state == .notResponding
-                         ? "Until you quit and reopen \(SoloText.appName), F18 goes straight to the dictating app, so the end of a dictation can be cut off again."
+                         ? "F18 goes straight to the dictating app, so the end of a dictation can be cut off again. Turn this setting off and on to try again."
                          : "F18 goes straight to the dictating app, so the end of a dictation can be cut off again. Holding resumes by itself once Raycast's indicator is seen during a dictation.")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

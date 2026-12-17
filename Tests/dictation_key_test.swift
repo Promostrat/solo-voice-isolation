@@ -44,6 +44,8 @@ enum DictationKeyTest {
         passedReleaseDuringHold()
         escapeAndCancel()
         echoAndVerification()
+        slowRaycastFinishing()
+        rearmAfterToggle()
         panelCaption()
         deliveryMath()
         logLines()
@@ -220,7 +222,8 @@ enum DictationKeyTest {
     }
 
     /// After a stop is sent: an untagged F18 right away is a re-poster's copy and passes; the
-    /// check 1.5 s later switches to pass-through if the app still listens, unless he pressed again.
+    /// check 1.5 s later ends the watch when the indicator is gone or not known, and a press of his
+    /// before it cancels it (a still-up indicator: `slowRaycastFinishing`).
     static func echoAndVerification() {
         var r = DictationKeyRules()
         _ = r.decide(down(), featureOn: true, now: 0) { listening }
@@ -230,36 +233,126 @@ enum DictationKeyTest {
         check(r.decide(down(), featureOn: true, now: 0.6) { listening } == .pass(.echoOfOwnSend), "echo within 300 ms passes")
         check(r.decide(up(), featureOn: true, now: 0.61) { listening } == .pass(.release), "echo release passes")
         check(r.hold == nil, "no hold from an echo")
-        check(!r.verifyDue(now: 1.9), "check not due before 1.5 s")
-        check(r.verifyDue(now: 2.0), "check due at 1.5 s (an echo doesn't cancel it)")
-        check(!r.verifyDue(now: 2.1), "due once")
-        check(!r.verified(stillDictating: false), "indicator gone: fine")
+        check(r.checkStop(now: 1.9) { true } == nil, "check not due before 1.5 s")
+        check(r.checkStop(now: 2.0) { false } == .gone, "check due at 1.5 s (an echo doesn't cancel it); indicator gone: fine")
+        check(r.checkStop(now: 2.1) { true } == nil, "checked once: the watch is over")
         check(!r.notResponding, "still active")
 
         var bad = DictationKeyRules()
         _ = bad.decide(down(), featureOn: true, now: 0) { listening }
         _ = bad.step(played: target.position, now: 0.5)
         bad.noteSent(.delivered, now: 0.5)
-        check(bad.verifyDue(now: 2.0), "due")
-        check(!bad.verified(stillDictating: nil), "indicator not known: never trips")
+        check(bad.checkStop(now: 2.0) { nil } == .unknown, "indicator not known: never trips")
         check(!bad.notResponding, "not switched on doubt")
-        check(bad.verified(stillDictating: true), "indicator still up after our stop: pass-through")
-        check(bad.notResponding, "switched")
-        check(bad.decide(down(), featureOn: true, now: 3) { listening } == .pass(.notResponding), "F18 passes from now on")
-        check(bad.hold == nil, "never held again")
+        check(!bad.needsPolling, "nothing more to watch")
 
         // A press before the check is due cancels it.
         var early = DictationKeyRules()
         early.noteSent(.delivered, now: 0)
         _ = early.decide(down(), featureOn: true, now: 1.0) { notListening }
-        check(!early.verifyDue(now: 2.0), "a real press cancels the pending check")
+        check(early.checkStop(now: 2.0) { true } == nil, "a real press cancels the pending check")
+        check(!early.needsPolling, "nothing to poll after that press")
         // Flushes and stopped audio aren't checked.
         var flush = DictationKeyRules()
         flush.noteSent(.tapStopping, now: 0)
-        check(!flush.verifyDue(now: 5), "flushes aren't checked")
+        check(flush.checkStop(now: 5) { true } == nil, "flushes aren't checked")
         check(!flush.needsPolling, "nothing to poll")
         check(HoldOutcome.delivered.isStop && HoldOutcome.capReached.isStop && HoldOutcome.escape.isStop
               && !HoldOutcome.tapStopping.isStop && !HoldOutcome.audioStopped.isStop, "which sends are checked")
+    }
+
+    /// 1.6.3 (live 16-17 Dec): Raycast's indicator can stay up 5-20 s after a stop while its
+    /// transcription finishes. Still up at 1.5 s is not "ignored": the stop is watched (once a
+    /// second) for `DictationKey.watchWindow`, and only an indicator up for the whole window trips.
+    static func slowRaycastFinishing() {
+        check(DictationKey.watchWindow == 60, "the watch lasts 60 s")
+        check(DictationKey.watchInterval == 1, "checked once a second after the first 1.5 s")
+
+        // Up at 1.5 s, gone at 8 s: Raycast responded, slowly. No trip; the next stop is held.
+        var slow = DictationKeyRules()
+        _ = slow.decide(down(), featureOn: true, now: 0) { listening }
+        _ = slow.decide(up(), featureOn: true, now: 0.05) { listening }
+        _ = slow.step(played: target.position, now: 0.5)
+        slow.noteSent(.delivered, now: 0.5)
+        check(slow.checkStop(now: 2.0) { true } == .stillFinishing, "up at 1.5 s: still finishing, watching")
+        check(!slow.notResponding, "not tripped at 1.5 s")
+        check(slow.needsPolling, "still watching")
+        check(slow.watchCheckAt == 3.0, "next check a second later")
+        check(slow.checkStop(now: 2.5) { true } == nil, "not due between checks")
+        var t = 3.0
+        while t < 8.5 {
+            check(slow.checkStop(now: t) { true } == .watching, "still up at \(t - 0.5) s: watching")
+            t += 1
+        }
+        check(slow.checkStop(now: 9.0) { false } == .finishedLate(seconds: 8.5), "gone at 8 s: seen at the next check, finished")
+        check(!slow.notResponding && !slow.needsPolling, "no trip, watch over")
+        check(slow.decide(down(), featureOn: true, now: 10) { listening } == .hold(target), "the tail-saver still holds the next stop")
+        check(StopCheck.stillFinishing.logLine == "F18 stop: Raycast still finishing after 1.5 s; watching", "still-finishing log")
+        check(StopCheck.finishedLate(seconds: 8.0).logLine == "Raycast finished 8.0 s after the held stop", "finished log")
+        check(StopCheck.gone.logLine == nil && StopCheck.watching.logLine == nil && StopCheck.unknown.logLine == nil,
+              "the usual case and each poll aren't logged")
+
+        // Up for the whole window: Raycast really ignored it. Trips once, at the window's end.
+        var stuck = DictationKeyRules()
+        _ = stuck.decide(down(), featureOn: true, now: 0) { listening }
+        _ = stuck.step(played: target.position, now: 0.5)
+        stuck.noteSent(.delivered, now: 0.5)
+        var results: [StopCheck] = []
+        var now = 0.5
+        while now < 70, stuck.needsPolling {
+            now = stuck.watchCheckAt ?? now
+            if let r = stuck.checkStop(now: now, indicatorVisible: { true }) { results.append(r) }
+        }
+        check(results.first == .stillFinishing, "first check: still finishing")
+        check(results.last == .notResponding, "up for the whole window: trips")
+        check(results.filter { $0 == .notResponding }.count == 1, "trips once")
+        check(now == 60.5, "tripped exactly at the window's end, \(now)")
+        check(results.count == 60, "about one check a second (\(results.count))")
+        check(stuck.notResponding, "switched")
+        check(stuck.decide(down(), featureOn: true, now: 71) { listening } == .pass(.notResponding), "F18 passes from now on")
+        check(stuck.hold == nil, "never held again")
+        check(StopCheck.notResponding.logLine?.hasPrefix("F18 stop: Raycast's dictation indicator still up 60 s after the held stop") == true,
+              "trip logged with the window")
+
+        // Up most of the window, then not known (polling stopped): never trips.
+        var doubt = DictationKeyRules()
+        doubt.noteSent(.delivered, now: 0)
+        check(doubt.checkStop(now: 1.5) { true } == .stillFinishing, "still finishing")
+        check(doubt.checkStop(now: 59.9) { nil } == .unknown, "not known: stop watching")
+        check(doubt.checkStop(now: 60) { true } == nil && !doubt.notResponding, "nil never trips")
+
+        // His own F18 during the window ends the watch; the press is decided as usual (here the
+        // indicator is still up, so it is a stop and is held).
+        var again = DictationKeyRules()
+        again.noteSent(.delivered, now: 0)
+        check(again.checkStop(now: 1.5) { true } == .stillFinishing, "watching")
+        check(again.watch?.saidStillFinishing == true, "the tap can tell it was watching")
+        check(again.decide(down(), featureOn: true, now: 5) { listening } == .hold(target), "his press: the usual rules decide")
+        check(again.watch == nil, "his press ends the watch")
+        _ = again.step(played: target.position, now: 5.5)
+        again.noteSent(.delivered, now: 5.5)
+        check(again.checkStop(now: 7.0) { true } == .stillFinishing, "a fresh watch for the new stop")
+        check(!again.notResponding, "no trip")
+
+        // A short window (the headless tap test's) works the same.
+        var short = DictationKeyRules(watchWindow: 3)
+        short.noteSent(.delivered, now: 0)
+        check(short.checkStop(now: 1.5) { true } == .stillFinishing, "short: finishing")
+        check(short.checkStop(now: 2.5) { true } == .watching, "short: watching")
+        check(short.watchCheckAt == 3.0, "short: last check at the window's end")
+        check(short.checkStop(now: 3.0) { true } == .notResponding && short.notResponding, "short: trips at 3 s")
+    }
+
+    /// 1.6.3: a trip lasts until the F18 setting is turned off and on (no app restart needed).
+    static func rearmAfterToggle() {
+        check(DictationKeyState.notRespondingAfterSetting(on: false, was: true) == false, "turning the setting off clears the trip")
+        check(DictationKeyState.notRespondingAfterSetting(on: true, was: true) == true, "the setting left on keeps it")
+        check(DictationKeyState.notRespondingAfterSetting(on: true, was: false) == false, "nothing to clear")
+        // Off then on: cleared, so the next tap holds again.
+        var tripped = true
+        tripped = DictationKeyState.notRespondingAfterSetting(on: false, was: tripped)
+        tripped = DictationKeyState.notRespondingAfterSetting(on: true, was: tripped)
+        check(!tripped, "off and on re-arms")
     }
 
     /// 1.4.2: "dictating" is Raycast's indicator (window layer 101, under 80 pt tall).
