@@ -1,12 +1,13 @@
 # Solo - Voice Isolation Utility (Promostrat fork of mac-voice-isolator): handover
 
-Last audited: v1.7.0 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, MacBook Pro)
+Last audited: v1.7.1 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, MacBook Pro)
 
 ## Start here
 - **What this is:** Caleb's fork of `ilirhushi/mac-voice-isolator`, renamed **Solo** in 1.6.0: a menu bar app plus
   CoreAudio virtual mic ("Solo Microphone (Isolated)") that removes other voices (VoxLock / voice gates trained on
   his voice) and noise (DPDFNet) locally. Purpose: clean input for Raycast Dictation in a shared office.
-- **State right now (17 Dec, 15:45):** **Solo 1.7.0 installed** (app-only) on the MacBook Pro, in daily use with
+- **State right now (17 Dec, 1.7.1):** **Solo 1.7.1 installed** (1.7.1: Settings lists "My voice (main training)"
+  per mic with Retrain/Delete, confirmed in-window; panel dropdown lost Retrain, Caleb 17 Dec). 1.7.0 (app-only) on the MacBook Pro, in daily use with
   Raycast on "Solo Microphone (Isolated)". 1.7.0: voice matcher is NeMo TitaNet-small (`speaker-titanet-small.onnx`,
   192-dim, ~1/4 the CPU of ResNet34); profiles in `profiles-titanet-small/` (1.6.3's top-level files untouched, so
   rollback = install 1.6.3); six **speaking styles** (dictating, mumbling, chewing, tired, drinking, bursts) scored
@@ -25,7 +26,7 @@ Last audited: v1.7.0 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, Mac
   `agency.prompt-digital.VoiceIsolator`, Application Support folder, driver UID, executable, log subsystem and the
   upstream attribution unchanged, so permissions and training survive); icon 1C as vector (`tools/make_icon.swift`);
   menu bar glyph wave-in-circle (`MenuBarIcon.swift`); native panel and Settings with Solo green; "Only my voice" one
-  row (modes, Off, Retrain, or "Train my voice" on an untrained mic); installers refuse while Raycast dictates
+  row (modes and Off, or "Train my voice" on an untrained mic; retraining lives in Settings since 1.7.1); installers refuse while Raycast dictates
   (`scripts/raycast-guard.sh`) and refuse to touch another vendor's `Solo.app`. Renders: `docs/design/renders/`.
   Name clash check: GitHub app brumm/Solo shares the name; Caleb kept Solo.
 - **Permissions in force (Caleb, 15 Dec; lapse once Solo is installed and checked):** never quit or replace the installed app while Raycast's dictation indicator shows; builders never show
@@ -52,6 +53,9 @@ Last audited: v1.7.0 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, Mac
 
 ## Roadmap
 ### Built
+- Main training in Settings with Retrain/Delete; Raycast script `tools/raycast/` (ReTranscribe Last Dictation:
+  Raycast keeps each dictation's WAV in `~/Library/Application Support/com.raycast.macos/dictation-recordings/`;
+  MacWhisper `mw` CLI, local Parakeet v3; live copy in his iCloud Drive/Raycast folder) (v1.7.1)
 - TitaNet-small matcher, speaking styles (training window "What to record", Settings styles list, import script),
   voice-match summary in the session line (v1.7.0)
 - 1.6.1-1.6.3: no false Mac busy, status names the listening app, --app-only install, macOS reader list when the
@@ -92,7 +96,7 @@ Last audited: v1.7.0 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, Mac
 - 2026-12-10 Keep the project's own driver, not Loopback: the driver reports how many apps listen, which drives the
   "mic only open when used" feature; Loopback can't. Loopback stays useful for monitoring only.
 - 2026-12-10 Driver untouched (bundle ID and UID as upstream) so upstream merges stay easy.
-- 2026-12-10 CoreML provider tried: not compiled into sherpa-onnx's static runtime, silently falls back to CPU.
+- 2026-12-10 CoreML/Neural Engine tried: falls back to CPU, VoxLock ~6x slower with NaN output; not viable.
 
 ## Project map
 | Path | What's there |
@@ -112,9 +116,6 @@ Last audited: v1.7.0 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, Mac
 Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, `.downloads/`. Build output: `build/`.
 
 ## Known issues and gotchas
-- 1.3.2's panel-bands fix is unverified on screen; builders must never open on-screen windows or menu bar items to
-  check UI (a test harness put a test-tube icon in Caleb's menu bar on 15 Dec). Off-screen renders only; look at the
-  real panel only via Caleb or a screenshot he takes.
 - The driver's listener count can stick at 1 after a dictation; macOS's per-app notifications also failed once. The app
   relies on macOS's list of reading apps, triggered by the virtual mic's running flag and a 0.5 s backstop (1.3.2).
 - Under sustained overload (67–100% of a core) the kernel can demote the real-time processing thread; the log says
@@ -122,8 +123,6 @@ Git-ignored and recreated by `scripts/fetch-deps.sh`: `Vendor/`, `App/Vendor/`, 
 - Audio reaches Raycast ~0.5 s behind his voice; the F18 tail-saver covers stops by F18, not by Enter.
 - A colleague replying straight after him gets ~1 s through in every version (1 s match window, 300 ms look-ahead,
   400 ms hold); shortening those would cost first words.
-- Neural Engine/CoreML route tested 10 Dec: VoxLock runs ~6x slower and outputs NaN; not viable without re-exporting
-  the model (days, high risk).
 - Driver and app must be installed together: the new driver shows no mic until the app pings it.
 - Gates delay audio 0.3 s: if an app stops reading right after the last word, that last 0.3 s is lost.
 - Speaker gate: the first 0.5 s of fresh speech is let through on level alone, so a colleague as loud as Caleb leaks
