@@ -5,7 +5,7 @@
 # Uses Cloudflare's public speed-test endpoints; sends only zero bytes, nothing personal.
 # Quiet hours and an end date keep it from running forever; delete the LaunchAgent to stop early.
 setopt NO_UNSET PIPE_FAIL
-STOP_AFTER="2026-12-19"          # last day it runs is the day before this
+STOP_AFTER="2026-12-25"          # last day it runs is the day before this
 QUIET_FROM=23 QUIET_TO=6         # no tests 23:00-05:59
 UP_BYTES=1000000 DOWN_BYTES=5000000 MAXT=60
 LOGDIR="$HOME/Library/Logs/netlog"
