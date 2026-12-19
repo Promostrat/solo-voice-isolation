@@ -81,7 +81,7 @@ Last audited: v1.7.1 · 2026-12-17 · Solo rebrand session (Claude Opus 5.5, Mac
 - Real-voice validation — needs Caleb's enrolment and office use — since 2026-12-10
 ### Still to build
 1. **After the January leave, only if Raycast dictation is slow again:** `tools/netlog/` logged the office line 17-18 Dec
-   (`~/Library/Logs/netlog/`, windows in `notes.txt`; ended 16:30 18 Dec, `install.sh --remove`). 16-17 Dec slow
+   (results and readings in `docs/netlog/RESULTS.md`; logger removed 19 Dec, reinstall with `tools/netlog/install.sh`). 16-17 Dec slow
    dictations matched an office-wide upload collapse; 18 Dec was healthy (45/45 streamed). Speed Test (Ookla) Raycast
    command in `tools/raycast/` (live in his iCloud Drive/Raycast).
 2. **Next:** read his 1.7.0 dictation lines ("voice match median ... matched as ...") after a day of use; re-record
