@@ -1,0 +1,6 @@
+Test windows (Caleb, 18 Dec 2026, office):
+- until 14:30  Tailscale on, Little Snitch on (normal)
+- 14:30-15:30  Tailscale OFF, Little Snitch OFF
+- 15:30-16:30  Tailscale OFF, Little Snitch ON
+- 16:30        logging ends (office on leave for two weeks)
+Note: the little_snitch column shows the daemon, which keeps running when Little Snitch is switched off; use these times.
